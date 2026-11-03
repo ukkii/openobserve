@@ -6026,6 +6026,7 @@
     "resetRUMTokenLabel": "RUM-Token zurücksetzen",
     "generateRUMTokenLabel": "RUM-Token generieren",
     "generateRUMTokenMessage": "Generieren Sie ein RUM-Token, um RUM für Ihre Organisation zu aktivieren.",
+    "rumTokenForbiddenMessage": "Ihre Rolle kann das RUM-Token nicht einsehen. Fragen Sie einen Administrator nach dem RUM-Setup-Snippet oder nach der Rolle, die nötig ist, um es hier zu sehen.",
     "rumPlatform": "Plattform",
     "rumPlatformBrowser": "Browser",
     "rumPlatformReactNative": "React Native",

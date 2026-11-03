@@ -6026,6 +6026,7 @@
     "resetRUMTokenLabel": "إعادة تعيين رمز RUM",
     "generateRUMTokenLabel": "إنشاء رمز RUM",
     "generateRUMTokenMessage": "إنشاء رمز RUM لتمكين RUM لمؤسستك.",
+    "rumTokenForbiddenMessage": "لا يمكن لدورك عرض رمز RUM. اطلب من المسؤول مقتطف إعداد RUM، أو الدور المطلوب لرؤيته هنا.",
     "rumPlatform": "المنصة",
     "rumPlatformBrowser": "المتصفح",
     "rumPlatformReactNative": "React Native",

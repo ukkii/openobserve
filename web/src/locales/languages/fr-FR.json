@@ -6026,6 +6026,7 @@
     "resetRUMTokenLabel": "Réinitialiser le jeton RUM",
     "generateRUMTokenLabel": "Générer un jeton RUM",
     "generateRUMTokenMessage": "Générez un jeton RUM pour activer RUM pour votre organisation.",
+    "rumTokenForbiddenMessage": "Votre rôle ne permet pas de voir le jeton RUM. Demandez à un administrateur l'extrait de configuration RUM, ou le rôle nécessaire pour le voir ici.",
     "rumPlatform": "Plateforme",
     "rumPlatformBrowser": "Navigateur",
     "rumPlatformReactNative": "React Native",

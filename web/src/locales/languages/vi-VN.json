@@ -6026,6 +6026,7 @@
     "resetRUMTokenLabel": "Đặt lại Token RUM",
     "generateRUMTokenLabel": "Tạo Token RUM",
     "generateRUMTokenMessage": "Tạo Token RUM để kích hoạt RUM cho tổ chức của bạn.",
+    "rumTokenForbiddenMessage": "Vai trò của bạn không thể xem token RUM. Hãy yêu cầu quản trị viên cung cấp đoạn mã thiết lập RUM, hoặc vai trò cần thiết để xem nó tại đây.",
     "rumPlatform": "Nền tảng",
     "rumPlatformBrowser": "Trình duyệt",
     "rumPlatformReactNative": "React Native",

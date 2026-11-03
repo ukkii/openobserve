@@ -6026,6 +6026,7 @@
     "resetRUMTokenLabel": "RUM Token'ını Sıfırla",
     "generateRUMTokenLabel": "RUM Token Oluştur",
     "generateRUMTokenMessage": "Kuruluşunuz için RUM'u etkinleştirmek için RUM Token oluşturun.",
+    "rumTokenForbiddenMessage": "Rolünüz RUM token'ını görüntüleyemiyor. RUM kurulum snippet'i için veya burada görebilmek için gereken rol için bir yöneticiye başvurun.",
     "rumPlatform": "Platform",
     "rumPlatformBrowser": "Tarayıcı",
     "rumPlatformReactNative": "React Native",

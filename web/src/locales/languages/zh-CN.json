@@ -6026,6 +6026,7 @@
     "resetRUMTokenLabel": "重置 RUM Token",
     "generateRUMTokenLabel": "生成 RUM Token",
     "generateRUMTokenMessage": "生成 RUM 令牌以为您的组织启用 RUM。",
+    "rumTokenForbiddenMessage": "您的角色无法查看 RUM 令牌。请向管理员索取 RUM 设置片段，或索取在此处查看它所需的角色。",
     "rumPlatform": "平台",
     "rumPlatformBrowser": "浏览器",
     "rumPlatformReactNative": "React Native",

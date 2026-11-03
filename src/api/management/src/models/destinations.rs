@@ -18,12 +18,39 @@
 
 use std::fmt;
 
-use config::meta::destinations as meta_dest;
+use config::{meta::destinations as meta_dest, utils::str::url_origin};
 use db::alerts::destinations::DestinationError;
 use hashbrown::HashMap;
 use openobserve_core::alerts::{destination_usage, notifications::jira};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+/// Non-secret metadata keys; PagerDuty's `routing_key` is absent because it is the integration key.
+const PLAIN_METADATA_KEYS: &[&str] = &[
+    "prebuilt_type",
+    "render_format",
+    "setup_method",
+    "slack_team_id",
+    "slack_team_name",
+    "slack_channel_id",
+    "slack_app_name",
+    "credential_channel",
+    "credential_username",
+    "credential_euRegion",
+    "credential_priority",
+    "credential_assignmentGroup",
+    "credential_resolutionCode",
+    "severity",
+    "source",
+    "sourcetype",
+    "hostname",
+    "ddsource",
+    "ddtags",
+    "service",
+    "_index",
+    "converted_from_custom",
+    "conversion_date",
+];
 
 impl From<meta_dest::Destination> for Destination {
     fn from(value: meta_dest::Destination) -> Self {
@@ -232,7 +259,7 @@ pub struct Destination {
     #[serde(default)]
     #[schema(example = "my_alert_webhook")]
     pub name: String,
-    /// Webhook URL for HTTP destinations. Required when `type` is `http`.
+    /// Webhook URL, required for `http`; without PUT, its origin, or empty for a keyed host.
     #[serde(default)]
     #[schema(example = "https://example.com/webhook")]
     pub url: String,
@@ -243,7 +270,7 @@ pub struct Destination {
     /// Whether to skip TLS certificate verification for HTTP destinations.
     #[serde(default)]
     pub skip_tls_verify: bool,
-    /// Optional HTTP headers to include with webhook requests.
+    /// Optional HTTP headers for webhook requests; values read back blank without PUT.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<HashMap<String, String>>,
     /// REQUIRED for alert destinations. Name of the template to use for formatting alert messages.
@@ -272,7 +299,7 @@ pub struct Destination {
     /// Specific destination type identifier (e.g., "openobserve", "splunk", "elasticsearch").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination_type_name: Option<String>,
-    /// Optional key-value metadata for the destination.
+    /// Optional key-value metadata; without PUT, values outside the known plain keys read blank.
     #[serde(default)]
     pub metadata: HashMap<String, String>,
     /// The `slack_app` fields, flat on the body; absent for every other type.
@@ -284,20 +311,28 @@ pub struct Destination {
 }
 
 impl Destination {
-    fn with_slack_app(mut self, target: meta_dest::SlackAppTarget) -> Self {
-        self.slack_app = SlackAppFields::from_target(target);
-        self
+    /// Whether [`Self::redact_secrets`] has anything to change, so a caller can skip the check.
+    pub fn has_secrets(&self) -> bool {
+        !self.url.is_empty()
+            || self.headers.as_ref().is_some_and(|h| !h.is_empty())
+            || self.metadata.keys().any(|key| !is_plain_metadata(key))
+            || self.slack_app.previous_webhook.is_some()
     }
 
-    /// Strips everything that can carry a credential, for callers who must not read secrets.
-    pub fn redact_secrets(mut self) -> Self {
-        // Webhook tokens live in the path and query, so only the origin survives.
-        self.url = url::Url::parse(&self.url)
-            .map(|url| url.origin().ascii_serialization())
-            .unwrap_or_default();
-        self.headers = None;
-        self.metadata.clear();
-        self.slack_app.previous_webhook = None;
+    /// Keeps the URL origin and field names; a full URL, header or routing key posts as the org.
+    pub fn redact_secrets(&mut self) {
+        self.url = url_origin(&self.url);
+        clear(self.headers.iter_mut().flat_map(|h| h.values_mut()));
+        redact_metadata(&mut self.metadata);
+        if let Some(previous) = self.slack_app.previous_webhook.as_mut() {
+            previous.url = url_origin(&previous.url);
+            clear(previous.headers.iter_mut().flat_map(|h| h.values_mut()));
+            redact_metadata(&mut previous.metadata);
+        }
+    }
+
+    fn with_slack_app(mut self, target: meta_dest::SlackAppTarget) -> Self {
+        self.slack_app = SlackAppFields::from_target(target);
         self
     }
 }
@@ -495,6 +530,23 @@ impl From<destination_usage::DestinationUse> for DestinationUseResponse {
             folder_id: value.folder_id,
         }
     }
+}
+
+fn is_plain_metadata(key: &str) -> bool {
+    PLAIN_METADATA_KEYS.contains(&key)
+}
+
+/// Other keys may hold credentials, e.g. `routing_key` or older `credential_<field>` copies.
+fn redact_metadata(metadata: &mut HashMap<String, String>) {
+    for (key, value) in metadata.iter_mut() {
+        if !is_plain_metadata(key) {
+            *value = url_origin(value);
+        }
+    }
+}
+
+fn clear<'a>(values: impl Iterator<Item = &'a mut String>) {
+    values.for_each(String::clear);
 }
 
 #[cfg(test)]
@@ -797,30 +849,6 @@ mod tests {
     }
 
     #[test]
-    fn test_redacted_destination_keeps_only_the_url_origin() {
-        let mut d = Destination::from(alert_http(
-            "opsgenie",
-            &[("Authorization", "GenieKey 0f1e2d3c")],
-        ));
-        d.url = "https://hooks.slack.com:8443/services/T0/B0/secret?token=abc".to_string();
-        d.metadata.insert("api_key".to_string(), "k".to_string());
-        d.slack_app.previous_webhook = Some(meta_dest::Endpoint::default());
-
-        let d = d.redact_secrets();
-        assert_eq!(d.url, "https://hooks.slack.com:8443");
-        assert!(d.headers.is_none());
-        assert!(d.metadata.is_empty());
-        assert!(d.slack_app.previous_webhook.is_none());
-        assert_eq!(d.name, "Jira OPS");
-
-        let bad = Destination {
-            url: "not a url with a secret".to_string(),
-            ..Destination::default()
-        };
-        assert_eq!(bad.redact_secrets().url, "");
-    }
-
-    #[test]
     fn test_destination_into_pipeline() {
         let d = Destination {
             name: "pipeline_dest".to_string(),
@@ -945,5 +973,61 @@ mod tests {
             DestinationType::SlackApp
         );
         assert_eq!(DestinationType::SlackApp.to_string(), "slack_app");
+    }
+
+    #[test]
+    fn redaction_keeps_the_url_origin_and_field_names_only() {
+        let mut d: Destination = serde_json::from_value(web_slack_app_body()).unwrap();
+        d.url = "https://user:pw@hooks.example.com:8443/services/T1/B1/secret?token=abc#x".into();
+        d.headers = Some(HashMap::from([(
+            "Authorization".to_string(),
+            "Bearer s3cr3t".to_string(),
+        )]));
+        d.metadata = HashMap::from([
+            ("routing_key".to_string(), "R0UT1NG".to_string()),
+            ("render_format".to_string(), "slack".to_string()),
+            (
+                "credential_webhookUrl".to_string(),
+                "https://hooks.slack.com/services/T1/B1/s3cr3t".to_string(),
+            ),
+            ("credential_channel".to_string(), "#operations".to_string()),
+            ("credential_auth".to_string(), "Basic dTpw".to_string()),
+            ("Routing_Key".to_string(), "R0UT1NG".to_string()),
+        ]);
+        d.redact_secrets();
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["url"], "https://hooks.example.com:8443");
+        assert_eq!(json["headers"]["Authorization"], "");
+        assert_eq!(json["metadata"]["routing_key"], "");
+        assert_eq!(json["metadata"]["render_format"], "slack");
+        assert_eq!(
+            json["metadata"]["credential_webhookUrl"],
+            "https://hooks.slack.com"
+        );
+        assert_eq!(json["metadata"]["credential_channel"], "#operations");
+        assert_eq!(
+            json["metadata"]["credential_auth"], "",
+            "an unknown key is blanked"
+        );
+        assert_eq!(json["metadata"]["Routing_Key"], "");
+        assert_eq!(json["previous_webhook"]["url"], "https://hooks.slack.com");
+        assert_eq!(
+            json["previous_webhook"]["metadata"]["slack_channel_id"],
+            "C0FAKE00001"
+        );
+        assert_eq!(json["channel_id"], "C0FAKE00001", "non-secret fields stay");
+    }
+
+    #[test]
+    fn known_settings_alone_need_no_redaction() {
+        let mut d: Destination = serde_json::from_value(serde_json::json!({
+            "name": "dd",
+            "type": "http",
+            "metadata": {"ddsource": "openobserve", "ddtags": "env:prod", "service": "o2"}
+        }))
+        .unwrap();
+        assert!(!d.has_secrets());
+        d.metadata.insert("routing_key".into(), "R0UT1NG".into());
+        assert!(d.has_secrets());
     }
 }
