@@ -16,6 +16,7 @@ describe("IdentityAccessManagement", () => {
   beforeEach(() => {
     store.state.zoConfig = { service_account_enabled: true };
     store.state.selectedOrganization = { identifier: "test-org" };
+    store.state.currentuser = { ...store.state.currentuser, role: "admin" };
   });
 
   it("exposes only community IAM sections", async () => {
@@ -52,6 +53,20 @@ describe("IdentityAccessManagement", () => {
       .flatMap((group: any) => group.items)
       .find((item: any) => item.key === "serviceAccounts");
     expect(serviceAccount.visible).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("leaves a viewer only the MCP and organization sections", async () => {
+    store.state.currentuser = { ...store.state.currentuser, role: "viewer" };
+    const wrapper = mount(IdentityAccessManagement, {
+      global: { provide: { store }, plugins: [i18n, router], stubs },
+    });
+    await flushPromises();
+    const visible = wrapper.vm.sectionGroups
+      .flatMap((group: any) => group.items)
+      .filter((item: any) => item.visible !== false)
+      .map((item: any) => item.key);
+    expect(visible).toEqual(["mcpServer", "organizations"]);
     wrapper.unmount();
   });
 });

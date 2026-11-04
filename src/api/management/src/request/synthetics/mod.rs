@@ -27,12 +27,14 @@ use openobserve_api_common::extractors::Headers;
 use serde::Deserialize;
 pub use variables::*;
 
-use crate::service::auth::UserEmail;
+#[cfg(not(feature = "enterprise"))]
+use crate::request::organization::can_read_credentials;
 // OSS has an arm that always returns false, so every guard below is gated
 // rather than relying on it — per-resource RBAC is enterprise, and an OSS build
 // must not 403 its way through a feature it ships.
 #[cfg(feature = "enterprise")]
 use crate::service::auth::{check_folder_write_permissions, check_permissions};
+use crate::{request::organization::require_credential_access, service::auth::UserEmail};
 
 // ── Local query / body types ──────────────────────────────────────────────────
 
@@ -729,9 +731,13 @@ pub async fn create_synthetic(
 )]
 pub async fn get_synthetic(
     Path((org_id, id)): Path<(String, String)>,
-    #[cfg(feature = "enterprise")] Headers(user_email): Headers<UserEmail>,
+    Headers(user_email): Headers<UserEmail>,
 ) -> Response {
     // get_by_id returns full decrypted credentials — requires write permission.
+    #[cfg(not(feature = "enterprise"))]
+    if !can_read_credentials(&org_id, &user_email.user_id).await {
+        return MetaHttpResponse::forbidden("Forbidden");
+    }
     #[cfg(feature = "enterprise")]
     if !check_permissions(
         &id,
@@ -1957,11 +1963,7 @@ pub struct SetAgentTokenEnabledRequest {
     pub enabled: bool,
 }
 
-// RBAC for these routes is enforced by the OpenFGA route-permission middleware
-// (`o2_openfga/.../route_permissions.rs`): all three gate on `synthetic_folder`
-// WRITE (PUT), the same resource as `agent-setup`. No inline role check here —
-// that keeps the whole synthetics management surface consistent (a view-only
-// user is rejected before the handler runs).
+// Without OpenFGA the route middleware lets every role through, so the handlers gate on Admin/Root.
 
 #[utoipa::path(
     get,
@@ -1977,7 +1979,15 @@ pub struct SetAgentTokenEnabledRequest {
         (status = 403, description = "Admin or Root role required"),
     ),
 )]
-pub async fn list_agent_tokens(Path(org_id): Path<String>) -> Response {
+pub async fn list_agent_tokens(
+    Path(org_id): Path<String>,
+    Headers(user_email): Headers<UserEmail>,
+) -> Response {
+    if let Err(resp) =
+        require_credential_access(&org_id, &user_email.user_id, "list agent tokens").await
+    {
+        return resp;
+    }
     match openobserve_synthetics::service::list_agent_tokens(&org_id).await {
         Ok(tokens) => MetaHttpResponse::json(serde_json::json!({ "tokens": tokens })),
         Err(e) => {
@@ -2009,6 +2019,11 @@ pub async fn create_agent_token(
     Headers(user_email): Headers<UserEmail>,
     Json(body): Json<CreateAgentTokenRequest>,
 ) -> Response {
+    if let Err(resp) =
+        require_credential_access(&org_id, &user_email.user_id, "create agent tokens").await
+    {
+        return resp;
+    }
     match openobserve_synthetics::service::create_agent_token(
         &org_id,
         &body.name,
@@ -2052,6 +2067,11 @@ pub async fn rotate_agent_token(
     Headers(user_email): Headers<UserEmail>,
     Json(body): Json<RotateAgentTokenRequest>,
 ) -> Response {
+    if let Err(resp) =
+        require_credential_access(&org_id, &user_email.user_id, "rotate agent tokens").await
+    {
+        return resp;
+    }
     match openobserve_synthetics::service::rotate_agent_token(
         &org_id,
         body.name,
@@ -2093,8 +2113,14 @@ pub async fn rotate_agent_token(
 )]
 pub async fn set_agent_token_enabled(
     Path((org_id, name)): Path<(String, String)>,
+    Headers(user_email): Headers<UserEmail>,
     Json(body): Json<SetAgentTokenEnabledRequest>,
 ) -> Response {
+    if let Err(resp) =
+        require_credential_access(&org_id, &user_email.user_id, "change agent tokens").await
+    {
+        return resp;
+    }
     match openobserve_synthetics::service::set_agent_token_enabled(&org_id, &name, body.enabled)
         .await
     {

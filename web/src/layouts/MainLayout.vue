@@ -1028,7 +1028,8 @@ export default defineComponent({
       // Product Analytics reads RUM's data and links to RUM setup; it can also be hidden on its own by name.
       if (disableMenus.has("rum")) disableMenus.add("productAnalytics");
       if (store.state?.currentuser?.role?.toLowerCase() === "viewer") {
-        ["ingestion", "iam", "settings", "pipelines", "functions"].forEach((name) =>
+        // IAM stays: it opens on the MCP section, the only one a viewer gets.
+        ["ingestion", "settings", "pipelines", "functions"].forEach((name) =>
           disableMenus.add(name),
         );
       }

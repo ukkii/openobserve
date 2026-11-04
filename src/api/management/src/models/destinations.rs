@@ -288,6 +288,18 @@ impl Destination {
         self.slack_app = SlackAppFields::from_target(target);
         self
     }
+
+    /// Strips everything that can carry a credential, for callers who must not read secrets.
+    pub fn redact_secrets(mut self) -> Self {
+        // Webhook tokens live in the path and query, so only the origin survives.
+        self.url = url::Url::parse(&self.url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default();
+        self.headers = None;
+        self.metadata.clear();
+        self.slack_app.previous_webhook = None;
+        self
+    }
 }
 
 /// `SlackAppTarget` with every field optional, so an omitted one takes the type's default.
@@ -782,6 +794,30 @@ mod tests {
             &[("Authorization", "GenieKey 0f1e2d3c")],
         ));
         assert_eq!(d.headers.unwrap()["Authorization"], "GenieKey 0f1e2d3c");
+    }
+
+    #[test]
+    fn test_redacted_destination_keeps_only_the_url_origin() {
+        let mut d = Destination::from(alert_http(
+            "opsgenie",
+            &[("Authorization", "GenieKey 0f1e2d3c")],
+        ));
+        d.url = "https://hooks.slack.com:8443/services/T0/B0/secret?token=abc".to_string();
+        d.metadata.insert("api_key".to_string(), "k".to_string());
+        d.slack_app.previous_webhook = Some(meta_dest::Endpoint::default());
+
+        let d = d.redact_secrets();
+        assert_eq!(d.url, "https://hooks.slack.com:8443");
+        assert!(d.headers.is_none());
+        assert!(d.metadata.is_empty());
+        assert!(d.slack_app.previous_webhook.is_none());
+        assert_eq!(d.name, "Jira OPS");
+
+        let bad = Destination {
+            url: "not a url with a secret".to_string(),
+            ..Destination::default()
+        };
+        assert_eq!(bad.redact_secrets().url, "");
     }
 
     #[test]

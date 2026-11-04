@@ -187,6 +187,20 @@ describe("AddServiceAccount", () => {
       expect(getDescriptionInput(wrapper).exists()).toBe(true);
     });
 
+    it("hides role and group pickers when the build has no RBAC", async () => {
+      const enterprise = (await import("@/aws-exports")).default;
+      expect(enterprise.isEnterprise).not.toBe("true");
+      expect(wrapper.find('[data-test="iam-add-service-account-roles-select"]').exists()).toBe(
+        false,
+      );
+      expect(wrapper.find('[data-test="iam-add-service-account-create-role-btn"]').exists()).toBe(
+        false,
+      );
+      expect(wrapper.find('[data-test="iam-add-service-account-groups-select"]').exists()).toBe(
+        false,
+      );
+    });
+
     it("hides the name input and shows the update title in update mode", async () => {
       const w = mountComp({
         isUpdated: true,

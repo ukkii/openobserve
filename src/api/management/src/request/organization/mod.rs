@@ -38,6 +38,21 @@ const fn credential_access_allowed(
     is_admin_or_root || (fga_consulted && fga_allowed)
 }
 
+/// Viewers only see redacted secrets; every role that can edit the same objects reads them.
+pub(crate) async fn can_read_credentials(org_id: &str, user_id: &str) -> bool {
+    if db::user::is_root_user(user_id) {
+        return true;
+    }
+    openobserve_core::users::get_user(Some(org_id), user_id)
+        .await
+        .is_some_and(|user| {
+            !matches!(
+                user.role,
+                config::meta::user::UserRole::Viewer | config::meta::user::UserRole::User
+            )
+        })
+}
+
 /// Admin/Root, or the middleware's OpenFGA decision when OpenFGA is on.
 pub(crate) async fn require_credential_access(
     org_id: &str,

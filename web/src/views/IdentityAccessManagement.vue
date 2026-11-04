@@ -39,9 +39,11 @@ import { type SectionHubGroup } from "@/components/common/SectionHub.vue";
 import { computed, watch } from "vue";
 import { raw, useI18nTyped } from "@/types/i18n";
 import { useStore } from "vuex";
+import { useBuiltInRole } from "@/composables/useBuiltInRole";
 import { useRouter, useRoute, RouterView } from "vue-router";
 
 const store = useStore();
+const { isViewer } = useBuiltInRole();
 const { t } = useI18nTyped();
 const router = useRouter();
 const route = useRoute();
@@ -63,6 +65,7 @@ const activeSection = computed(() => routeToIamTab[route.name as string] ?? "");
 
 const sectionGroups = computed<SectionHubGroup[]>(() => {
   const svc = store.state.zoConfig.service_account_enabled ?? true;
+  const canManage = !isViewer.value;
 
   const groups: SectionHubGroup[] = [
     {
@@ -74,6 +77,7 @@ const sectionGroups = computed<SectionHubGroup[]>(() => {
           description: t("iam.usersDesc"),
           icon: "person",
           to: { name: "users", query: orgQuery.value },
+          visible: canManage,
           dataTest: "iam-users-tab",
         },
         {
@@ -82,7 +86,7 @@ const sectionGroups = computed<SectionHubGroup[]>(() => {
           description: t("iam.serviceAccountsDesc"),
           icon: "manage-accounts",
           to: { name: "serviceAccounts", query: orgQuery.value },
-          visible: svc,
+          visible: canManage && svc,
           dataTest: "iam-service-accounts-tab",
         },
         {
@@ -91,6 +95,7 @@ const sectionGroups = computed<SectionHubGroup[]>(() => {
           description: t("iam.ingestionTokensDesc"),
           icon: "key",
           to: { name: "ingestionTokens", query: orgQuery.value },
+          visible: canManage,
           dataTest: "iam-ingestion-tokens-tab",
         },
         {
@@ -99,7 +104,7 @@ const sectionGroups = computed<SectionHubGroup[]>(() => {
           description: t("iam.syntheticsTokensDesc"),
           icon: "key",
           to: { name: "syntheticsTokens", query: orgQuery.value },
-          visible: store.state.zoConfig?.synthetics_enabled !== false,
+          visible: canManage && store.state.zoConfig?.synthetics_enabled !== false,
           dataTest: "iam-synthetics-tokens-tab",
         },
         {
@@ -132,16 +137,15 @@ const sectionGroups = computed<SectionHubGroup[]>(() => {
   return groups;
 });
 
-// The rail is always shown, so the IAM root has no standalone landing — send it
-// to the first section (Users, always available). Also: non-meta users can't use
-// the quota section — bounce them to Users too.
+// The IAM root has no landing page; viewers only have the MCP section.
 watch(
   () => route.name,
   (name) => {
     if (name === "iam") {
       // .catch: in unit tests the mounted router may not register child routes;
       // a rejected navigation must not surface as an unhandled error.
-      Promise.resolve(router.replace({ name: "users", query: orgQuery.value })).catch(() => {});
+      const first = isViewer.value ? "mcpServer" : "users";
+      Promise.resolve(router.replace({ name: first, query: orgQuery.value })).catch(() => {});
     }
   },
   { immediate: true },

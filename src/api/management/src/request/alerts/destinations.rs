@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     common::{meta::http::HttpResponse as MetaHttpResponse, utils::ssrf_guard::SsrfGuard},
     models::destinations::{Destination, DestinationType, DestinationUseResponse},
-    request::{BulkDeleteRequest, BulkDeleteResponse},
+    request::{BulkDeleteRequest, BulkDeleteResponse, organization::can_read_credentials},
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
@@ -503,8 +503,13 @@ pub async fn update_destination(
         ("x-o2-mcp" = json!({"description": "Get destination details", "category": "alerts"}))
     )
 )]
-pub async fn get_destination(Path((org_id, name)): Path<(String, String)>) -> Response {
+pub async fn get_destination(
+    Path((org_id, name)): Path<(String, String)>,
+    Headers(user_email): Headers<UserEmail>,
+) -> Response {
+    let redact = !can_read_credentials(&org_id, &user_email.user_id).await;
     match destinations::get(&org_id, &name).await {
+        Ok(data) if redact => MetaHttpResponse::json(Destination::from(data).redact_secrets()),
         Ok(data) => MetaHttpResponse::json(Destination::from(data)),
         Err(e) => MetaHttpResponse::not_found(e),
     }
@@ -546,8 +551,9 @@ pub async fn get_destination(Path((org_id, name)): Path<(String, String)>) -> Re
 pub async fn list_destinations(
     Path(org_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
-    #[cfg(feature = "enterprise")] Headers(user_email): Headers<UserEmail>,
+    Headers(user_email): Headers<UserEmail>,
 ) -> Response {
+    let redact = !can_read_credentials(&org_id, &user_email.user_id).await;
     let module = query.get("module").map(|s| s.as_str());
     // Opt-in, mirroring ListAlerts' `include_dependencies`: off the hot list path by default.
     let include_usage = query.get("include_usage").is_some_and(|v| v == "true");
@@ -577,7 +583,11 @@ pub async fn list_destinations(
 
     match destinations::list(&org_id, module, _permitted).await {
         Ok(data) => {
-            let mut items: Vec<Destination> = data.into_iter().map(Destination::from).collect();
+            let mut items: Vec<Destination> = data
+                .into_iter()
+                .map(Destination::from)
+                .map(|item| if redact { item.redact_secrets() } else { item })
+                .collect();
             if include_usage {
                 // Same all_usage() the delete guard uses, attached only to this response's rows.
                 match destinations::all_usage(&org_id).await {

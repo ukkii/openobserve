@@ -15,6 +15,18 @@
 
 import { routeGuard } from "@/utils/zincutils";
 import store from "@/stores";
+import { builtInRoleCanMutate } from "@/composables/useBuiltInRole";
+
+const currentRole = () => (store.state.currentuser as { role?: string } | undefined)?.role;
+
+// Viewers keep IAM only for MCP; these sections list accounts and credentials.
+const viewerHiddenGuard = (to: any, from: any, next: any) => {
+  if (!builtInRoleCanMutate(currentRole())) {
+    next({ name: "mcpServer", query: to.query });
+    return;
+  }
+  routeGuard(to, from, next);
+};
 
 const syntheticsRouteGuard = (to: any, from: any, next: any) => {
   if (store.state.zoConfig?.synthetics_enabled === false) {
@@ -51,9 +63,7 @@ const useEnterpriseRoutes = () => {
             titleKey: "iam.basicUsers",
           },
           component: Users,
-          beforeEnter(to: any, from: any, next: any) {
-            routeGuard(to, from, next);
-          },
+          beforeEnter: viewerHiddenGuard,
         },
         {
           path: "ingestionTokens",
@@ -62,9 +72,7 @@ const useEnterpriseRoutes = () => {
             titleKey: "iam.ingestionTokens",
           },
           component: () => import("@/components/iam/IngestionTokens.vue"),
-          beforeEnter(to: any, from: any, next: any) {
-            routeGuard(to, from, next);
-          },
+          beforeEnter: viewerHiddenGuard,
         },
         {
           path: "syntheticsTokens",
@@ -74,6 +82,10 @@ const useEnterpriseRoutes = () => {
           },
           component: () => import("@/components/iam/SyntheticsTokens.vue"),
           beforeEnter(to: any, from: any, next: any) {
+            if (!builtInRoleCanMutate(currentRole())) {
+              next({ name: "mcpServer", query: to.query });
+              return;
+            }
             syntheticsRouteGuard(to, from, next);
           },
         },
@@ -93,7 +105,7 @@ const useEnterpriseRoutes = () => {
               return;
             }
 
-            routeGuard(to, from, next);
+            viewerHiddenGuard(to, from, next);
           },
         },
         {

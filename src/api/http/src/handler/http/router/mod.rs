@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use axum::{
     Router,
-    extract::{DefaultBodyLimit, FromRequestParts, Path, RawPathParams, Request},
+    extract::{DefaultBodyLimit, FromRequestParts, MatchedPath, Path, RawPathParams, Request},
     http::{Method, StatusCode, Uri, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -301,6 +301,10 @@ async fn validate_routed_org(parts: &mut Parts) -> Result<(), AuthError> {
 /// Pair it with `password_policy_middleware` layered inside it on every router that uses it: this
 /// one answers who the caller is, that one whether their password still entitles them to be here.
 pub async fn auth_middleware(request: Request, next: Next) -> Response {
+    // An unrouted path still carries the mount prefix, which auth would misread as the org.
+    if request.extensions().get::<MatchedPath>().is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     // Extract request data FIRST, before any async calls
     // This ensures the future is Send because RequestData is Send + Sync
     let req_data = RequestData {
@@ -2848,6 +2852,8 @@ fn local_routes() -> Router {
         .nest("/api", service_routes())
         .merge(other_service_routes())
         .merge(proxy_routes(true))
+        // Merged routers layer their own auth over the shared fallback, which turns a 404 into 401.
+        .fallback(|| async { StatusCode::NOT_FOUND })
 }
 
 /// Root-only node management routes, before the authentication layers `basic_routes` adds.
@@ -3789,6 +3795,32 @@ mod tests {
             .unwrap();
         assert_eq!(
             app.oneshot(req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn unrouted_api_paths_are_404_before_authentication() {
+        let app = local_routes();
+        for uri in [
+            "/api/default/no_such_module",
+            "/api/default/no_such_module/a/b",
+            "/api/no_such_root",
+        ] {
+            let req = Request::builder()
+                .uri(uri)
+                .header(header::AUTHORIZATION, "Basic dkBleGFtcGxlLmNvbTp4")
+                .body(Body::empty())
+                .unwrap();
+            let status = app.clone().oneshot(req).await.unwrap().status();
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let routed = Request::builder()
+            .uri("/api/default/streams")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(routed).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
     }
