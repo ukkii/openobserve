@@ -130,6 +130,7 @@ pub(crate) async fn around(
 
     let req = config::meta::search::Request {
         query: config::meta::search::Query {
+            analyze_profile: false,
             sql: fw_sql,
             from: 0,
             size: fw_size,
@@ -169,6 +170,7 @@ pub(crate) async fn around(
         config::utils::query_select_utils::replace_o2_custom_patterns(&bw_sql).unwrap_or(bw_sql);
     let req = config::meta::search::Request {
         query: config::meta::search::Query {
+            analyze_profile: false,
             sql: bw_sql,
             from: 0,
             size: bw_size,

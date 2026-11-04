@@ -164,6 +164,7 @@ pub async fn get_trace_dag(
 
     let req = config::meta::search::Request {
         query: config::meta::search::Query {
+            analyze_profile: false,
             sql: query_sql.to_string(),
             from: 0,
             size: 10000, // Large enough for most traces

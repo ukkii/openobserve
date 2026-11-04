@@ -436,6 +436,7 @@ pub(crate) async fn run_profiles_sql(
 ) -> Result<SearchResponse, Response> {
     let request = Request {
         query: Query {
+            analyze_profile: false,
             sql,
             from: 0,
             size,

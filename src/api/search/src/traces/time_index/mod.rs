@@ -385,6 +385,7 @@ async fn search_index_window(
     }
     let request = Request {
         query: Query {
+            analyze_profile: false,
             sql,
             from: 0,
             size: 50_000,

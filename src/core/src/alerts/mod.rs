@@ -580,6 +580,7 @@ impl QueryConditionExt for QueryCondition {
             // fire the query
             let req = config::meta::search::Request {
                 query: config::meta::search::Query {
+                    analyze_profile: false,
                     sql: sql.clone(),
                     from: 0,
                     size,
@@ -919,6 +920,7 @@ async fn run_alert_count_query(
 ) -> Result<(f64, i64), anyhow::Error> {
     let req = config::meta::search::Request {
         query: config::meta::search::Query {
+            analyze_profile: false,
             sql: config::meta::alerts::level::count_query_sql(sql),
             from: 0,
             // COUNT(*) over a subquery yields exactly one row.

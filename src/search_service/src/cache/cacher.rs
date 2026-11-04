@@ -1416,6 +1416,7 @@ mod tests {
 
         let mut req = Request {
             query: Query {
+                analyze_profile: false,
                 sql: "SELECT _timestamp, message FROM logs WHERE _timestamp >= 1640995200000000 AND _timestamp <= 1641081600000000 ORDER BY _timestamp DESC LIMIT 100".to_string(),
                 start_time: 1640995200000000,
                 end_time: 1641081600000000,

@@ -50,6 +50,7 @@ pub async fn get_usage(
 
     let req = SearchRequest {
         query: Query {
+            analyze_profile: false,
             sql,
             from: 0,
             size: -1,

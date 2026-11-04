@@ -1084,6 +1084,7 @@ pub fn dbm_search_request(
 ) -> config::meta::search::Request {
     config::meta::search::Request {
         query: config::meta::search::Query {
+            analyze_profile: false,
             sql,
             from: 0,
             size,

@@ -46,6 +46,7 @@ pub(crate) async fn run_graph_search(
 ) -> Result<Vec<serde_json::Value>, anyhow::Error> {
     let req = config::meta::search::Request {
         query: config::meta::search::Query {
+            analyze_profile: false,
             sql,
             from: 0,
             size: 100000,

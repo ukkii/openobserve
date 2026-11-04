@@ -157,6 +157,7 @@ fn split_page(mut response: SearchResponse, size: usize) -> TraceDetailsResponse
 fn details_request(sql: String, size: usize, range: (i64, i64), timeout: i64) -> Request {
     Request {
         query: Query {
+            analyze_profile: false,
             sql,
             from: 0,
             size: size as i64 + 1,
