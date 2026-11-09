@@ -516,7 +516,8 @@ async fn write_logs(
     for (timestamp, mut record_val) in json_data {
         let doc_id = record_val
             .get("_id")
-            .map(|v| v.as_str().unwrap().to_string());
+            .and_then(Value::as_str)
+            .map(String::from);
 
         // validate record
         if let Some(delta) = schema_evolution.types_delta.as_ref() {
