@@ -123,6 +123,18 @@ pub fn try_parse_i64_to_timestamp_micros(v: i64) -> Option<i64> {
 }
 
 #[inline(always)]
+pub fn parse_f64_to_timestamp_micros(v: f64) -> i64 {
+    let whole = v as i64;
+    let micros = parse_i64_to_timestamp_micros(whole);
+    match micros.checked_div(whole) {
+        Some(unit) if micros != i64::MIN => {
+            micros.saturating_add((v.fract() * unit as f64).round() as i64)
+        }
+        _ => micros,
+    }
+}
+
+#[inline(always)]
 pub fn parse_str_to_timestamp_micros(v: &str) -> Result<i64, anyhow::Error> {
     match v.parse() {
         Ok(i) => Ok(parse_i64_to_timestamp_micros(i)),

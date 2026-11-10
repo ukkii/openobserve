@@ -30,12 +30,13 @@ use tower::{Layer, Service};
 const SHARE_TOKEN_PREFIX: usize = 6;
 
 /// Request headers whose value is a credential and is never written to the log.
-const REDACTED_REQUEST_HEADERS: [&str; 5] = [
+const REDACTED_REQUEST_HEADERS: [&str; 6] = [
     "authorization",
     "proxy-authorization",
     "cookie",
     "x-api-key",
     "x-o2-mcp",
+    "dd-api-key",
 ];
 
 /// The access log format: `common`, `json`, or a custom one (%a %t %r %s %b %U %T %D %{Header}i/o).
@@ -301,9 +302,14 @@ where
     }
 }
 
-/// `url` as the access log may write it: share tokens cut, Slack callback secrets dropped.
+/// `url` as the access log may write it, with every known credential in it cut.
 pub fn mask_log_url(url: &str) -> String {
-    mask_slack_callback_query(&mask_share_tokens(url))
+    let masked = mask_slack_callback_query(&mask_share_tokens(url));
+    if !masked.contains("api_key=") {
+        return masked;
+    }
+    // A Datadog Agent sends its API key as `?api_key=` on validate calls.
+    mask_query_values(&masked, &["api_key"])
 }
 
 /// `path` (or a URL) with every chat share token or dashboard slug, a bearer credential, cut short.
@@ -334,13 +340,19 @@ pub fn mask_share_tokens(path: &str) -> String {
 
 /// A Slack callback's `code` and `state` are one-time OAuth secrets the SPA sends as Referer.
 fn mask_slack_callback_query(url: &str) -> String {
-    let Some((path, rest)) = url.split_once('?') else {
-        return url.to_string();
-    };
-    let route = path.trim_end_matches('/');
+    let route = url.split_once('?').map_or(url, |(path, _)| path);
+    let route = route.trim_end_matches('/');
     if !(route.contains("/slack/") && route.ends_with("/callback")) {
         return url.to_string();
     }
+    mask_query_values(url, &["code", "state"])
+}
+
+/// `url` with the value of every query parameter named in `keys` replaced by `…`.
+fn mask_query_values(url: &str, keys: &[&str]) -> String {
+    let Some((path, rest)) = url.split_once('?') else {
+        return url.to_string();
+    };
     let (query, fragment) = match rest.split_once('#') {
         Some((q, f)) => (q, Some(f)),
         None => (rest, None),
@@ -348,7 +360,7 @@ fn mask_slack_callback_query(url: &str) -> String {
     let pairs: Vec<String> = query
         .split('&')
         .map(|pair| match pair.split_once('=') {
-            Some((key, _)) if matches!(key, "code" | "state") => format!("{key}=…"),
+            Some((key, _)) if keys.contains(&key) => format!("{key}=…"),
             _ => pair.to_string(),
         })
         .collect();
@@ -363,6 +375,23 @@ fn mask_slack_callback_query(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static LOG_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static CAPTURE_LOGGER: CaptureLogger = CaptureLogger;
+
+    struct CaptureLogger;
+
+    impl log::Log for CaptureLogger {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            LOG_LINES.lock().unwrap().push(record.args().to_string());
+        }
+
+        fn flush(&self) {}
+    }
 
     #[test]
     fn share_tokens_never_reach_the_access_log() {
@@ -547,5 +576,53 @@ mod tests {
         let format_custom = "%a %{X-Custom}i %{Cache-Control}o";
         assert!(format_custom.contains("}i"));
         assert!(format_custom.contains("}o"));
+    }
+
+    #[test]
+    fn datadog_api_keys_never_reach_the_access_log() {
+        assert!(REDACTED_REQUEST_HEADERS.contains(&"dd-api-key"));
+        for (url, masked) in [
+            (
+                "/datadog/default/api/v1/validate?api_key=o2oi_s3cr3t",
+                "/datadog/default/api/v1/validate?api_key=…",
+            ),
+            (
+                "/o2/datadog/default/api/v1/validate?x=1&api_key=o2oi_s3cr3t#f",
+                "/o2/datadog/default/api/v1/validate?x=1&api_key=…#f",
+            ),
+        ] {
+            assert_eq!(mask_log_url(url), masked);
+        }
+        for untouched in [
+            "/datadog/default/api/v2/series",
+            "/datadog/default/api/v1/validate?xapi_key=1",
+        ] {
+            assert_eq!(mask_log_url(untouched), untouched);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_custom_format_printing_the_datadog_key_header_logs_it_redacted() {
+        let _ = log::set_logger(&CAPTURE_LOGGER);
+        log::set_max_level(log::LevelFilter::Trace);
+        let secret = "o2oi_accessLogSecret9";
+        let mut svc = AccessLogLayer::new("dd=%{DD-API-KEY}i req=%r".to_string()).layer(
+            tower::service_fn(|_req: Request<Body>| async {
+                Ok::<_, std::convert::Infallible>(Response::new(Body::empty()))
+            }),
+        );
+        let req = Request::builder()
+            .uri(format!("/datadog/default/api/v1/validate?api_key={secret}"))
+            .header("DD-API-KEY", secret)
+            .body(Body::empty())
+            .unwrap();
+        svc.call(req).await.unwrap();
+        let lines = LOG_LINES.lock().unwrap().clone();
+        let line = lines
+            .iter()
+            .find(|l| l.starts_with("dd="))
+            .expect("access line");
+        assert!(line.contains("dd=[REDACTED]"), "{line}");
+        assert!(!line.contains(secret), "{line}");
     }
 }

@@ -19,6 +19,7 @@ import { routeGuard } from "@/utils/zincutils";
 import { aiCategories } from "@/components/ingestion/ai/data";
 
 const SplunkHec = () => import("@/components/ingestion/logs/SplunkHec.vue");
+const DatadogAgent = () => import("@/components/ingestion/logs/DatadogAgent.vue");
 const SyslogNg = () => import("@/components/ingestion/logs/SyslogNg.vue");
 const LoongCollector = () => import("@/components/ingestion/logs/LoongCollector.vue");
 const Ingestion = () => import("@/views/Ingestion.vue");
@@ -250,6 +251,14 @@ const useIngestionRoutes = () => {
                   },
                 },
                 {
+                  path: "datadog",
+                  name: "datadogAgentLogs",
+                  component: DatadogAgent,
+                  beforeEnter(to: any, from: any, next: any) {
+                    routeGuard(to, from, next);
+                  },
+                },
+                {
                   path: "loongcollector",
                   name: "loongcollector",
                   component: LoongCollector,
@@ -323,6 +332,14 @@ const useIngestionRoutes = () => {
                     routeGuard(to, from, next);
                   },
                 },
+                {
+                  path: "datadog",
+                  name: "datadogAgentMetrics",
+                  component: DatadogAgent,
+                  beforeEnter(to: any, from: any, next: any) {
+                    routeGuard(to, from, next);
+                  },
+                },
               ],
             },
             {
@@ -363,6 +380,14 @@ const useIngestionRoutes = () => {
                   path: "otel",
                   name: "ingestTracesFromOtel",
                   component: OtelConfig,
+                  beforeEnter(to: any, from: any, next: any) {
+                    routeGuard(to, from, next);
+                  },
+                },
+                {
+                  path: "datadog",
+                  name: "datadogAgentTraces",
+                  component: DatadogAgent,
                   beforeEnter(to: any, from: any, next: any) {
                     routeGuard(to, from, next);
                   },
