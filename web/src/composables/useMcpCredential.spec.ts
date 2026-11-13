@@ -168,6 +168,29 @@ describe("useMcpCredential", () => {
     }
   });
 
+  it("keeps a six-month credential past the setTimeout limit", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-03T00:00:00Z"));
+    config.isEnterprise = "false";
+    const lifetimeMs = 183 * 86_400_000;
+    communityPost.mockResolvedValueOnce({
+      data: {
+        email: "viewer@example.com",
+        token: "long-lived",
+        expires_at: (Date.now() + lifetimeMs) * 1000,
+      },
+    });
+    const scope = effectScope();
+    try {
+      const state = scope.run(() => useOrg("community-long-lived"))!;
+      await state.generate();
+      await vi.advanceTimersByTimeAsync(2_147_483_647);
+      expect(state.credential.value?.token).toBe("long-lived");
+    } finally {
+      scope.stop();
+    }
+  });
+
   describe("without rbac", () => {
     it("creates the service account and nothing else", async () => {
       const { generate } = useOrg("org-norbac", { rbac_enabled: false });

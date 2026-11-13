@@ -6149,7 +6149,7 @@
         "generate": "Generate dedicated token",
         "revoke": "Revoke token",
         "revokeError": "Could not revoke the token. Try again.",
-        "communityStart": "Generate a dedicated read-only telemetry token for your MCP client. It expires after 24 hours and can be revoked here.",
+        "communityStart": "Generate a dedicated read-only telemetry token for your MCP client. It expires automatically and can be revoked here.",
         "communitySecurity": "Use a dedicated MCP token. It reads telemetry within your current permissions for this organization. It cannot access credentials or management settings. Keep it private.",
         "communityScope": "Read-only telemetry access within your current organization permissions. Credentials and management settings are excluded. Expires 24 hours after creation. Generating another token replaces the previous one.",
         "created": "Dedicated token created",

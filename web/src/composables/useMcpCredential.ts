@@ -85,12 +85,15 @@ export function useMcpCredential() {
     (value, _previous, onCleanup) => {
       if (!value?.expiresAt) return;
       const key = cacheKey();
+      const expiresAtMs = value.expiresAt / 1000;
+      // setTimeout fires at once for delays above 2^31-1 ms (about 24.8 days), so cap it and re-check.
       const timer = setTimeout(
         () => {
+          if (expiresAtMs > Date.now()) return;
           if (sessionCredentials.get(key)?.token === value.token) sessionCredentials.delete(key);
           if (credential.value?.token === value.token) credential.value = null;
         },
-        Math.max(0, value.expiresAt / 1000 - Date.now()),
+        Math.min(2_147_483_647, Math.max(0, expiresAtMs - Date.now())),
       );
       onCleanup(() => clearTimeout(timer));
     },

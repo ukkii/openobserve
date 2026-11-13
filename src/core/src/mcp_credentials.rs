@@ -21,7 +21,6 @@ use sha2::{Digest, Sha256};
 
 pub const TOKEN_PREFIX: &str = "o2mcp.";
 pub const SESSION_PREFIX: &str = "mcp:";
-pub const LIFETIME_SECONDS: i64 = 86_400;
 const READ_GET_ROUTES: &[&str] = &[
     "/{org_id}/streams",
     "/{org_id}/streams/{stream_name}/schema",
@@ -109,7 +108,8 @@ pub async fn issue(email: &str, org: &str) -> Result<IssuedCredential> {
         "{TOKEN_PREFIX}{encoded}.{}",
         config::utils::rand::random_hex(32)
     );
-    let expires_at = config::utils::time::now_micros() + LIFETIME_SECONDS * 1_000_000;
+    let lifetime_seconds = lifetime_seconds();
+    let expires_at = config::utils::time::now_micros() + lifetime_seconds * 1_000_000;
     let credential = Credential {
         digest: Sha256::digest(token.as_bytes()).to_vec(),
         user_created_at,
@@ -125,7 +125,7 @@ pub async fn issue(email: &str, org: &str) -> Result<IssuedCredential> {
         email: email.to_owned(),
         token,
         expires_at,
-        expires_in: LIFETIME_SECONDS,
+        expires_in: lifetime_seconds,
     })
 }
 
@@ -200,6 +200,10 @@ pub fn request_allowed(method: &str, template: &str) -> bool {
         "POST" => READ_POST_ROUTES.contains(&path),
         _ => false,
     }
+}
+
+fn lifetime_seconds() -> i64 {
+    i64::from(config::get_config().common.mcp_credential_lifetime_days) * 86_400
 }
 
 fn session_key(encoded: &str) -> String {
@@ -289,6 +293,7 @@ mod tests {
     async fn credential_lifecycle_is_bound_to_user_org_membership_and_expiry() {
         let (org, email) = setup().await;
         let first = issue(&email, &org).await.unwrap();
+        assert_eq!(first.expires_in, 183 * 86_400);
         assert_eq!(
             validate(&first.token, &org).await.unwrap(),
             (email.clone(), UserRole::Viewer)

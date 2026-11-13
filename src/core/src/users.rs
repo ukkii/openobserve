@@ -112,8 +112,12 @@ pub async fn post_user(
         return Ok(MetaHttpResponse::bad_request("Invalid email"));
     }
     usr_req.email = usr_req.email.to_lowercase();
+    // The service-account handler is the only caller that sets ServiceAccount; /users rejects it
+    // earlier.
     #[cfg(not(feature = "enterprise"))]
-    if !crate::auth::is_community_role_assignable(&usr_req.role.base_role) {
+    if !crate::auth::is_community_role_assignable(&usr_req.role.base_role)
+        && usr_req.role.base_role != UserRole::ServiceAccount
+    {
         return Ok(MetaHttpResponse::bad_request(
             "Role cannot be assigned in community edition",
         ));
@@ -1855,6 +1859,41 @@ mod tests {
                 role
             );
         }
+    }
+
+    #[cfg(not(feature = "enterprise"))]
+    #[tokio::test]
+    async fn community_service_account_creation_persists_service_account_role() {
+        let _guard = set_up().await;
+        let email = "claude.dummy@sa.internal";
+        let response = post_user(
+            "dummy",
+            UserRequest {
+                email: email.to_string(),
+                password: "Pass#1234567890".to_string(),
+                role: UserOrgRole {
+                    base_role: UserRole::ServiceAccount,
+                    custom_role: None,
+                },
+                first_name: "claude".to_string(),
+                last_name: String::new(),
+                is_external: false,
+                token: None,
+            },
+            "admin@zo.dev",
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(
+            db::user::get(Some("dummy"), email)
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::ServiceAccount
+        );
     }
 
     #[tokio::test]

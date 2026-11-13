@@ -2524,6 +2524,12 @@ pub struct Common {
     )]
     pub mcp_enabled: bool,
     #[env_config(
+        name = "ZO_MCP_CREDENTIAL_LIFETIME_DAYS",
+        default = 183,
+        help = "Lifetime in days of a dedicated read-only MCP token (o2mcp.). 0 falls back to 183."
+    )]
+    pub mcp_credential_lifetime_days: u32,
+    #[env_config(
         name = "ZO_REGEX_PATTERNS_SOURCE_URL",
         default = "https://raw.githubusercontent.com/openobserve/sdr_patterns/main/regex.json",
         help = "URL for built-in regex patterns JSON source. Can be customized to use different pattern libraries."
@@ -4223,6 +4229,9 @@ fn check_route_config(cfg: &Config) -> Result<(), anyhow::Error> {
 }
 
 fn check_common_config(cfg: &mut Config) -> Result<(), anyhow::Error> {
+    if cfg.common.mcp_credential_lifetime_days == 0 {
+        cfg.common.mcp_credential_lifetime_days = 183;
+    }
     if cfg.limit.file_push_interval == 0 {
         cfg.limit.file_push_interval = 60;
     }
