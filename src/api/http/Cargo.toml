@@ -97,6 +97,7 @@ futures-util.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+prost.workspace = true
 sea-orm.workspace = true
 svix-ksuid.workspace = true
 tracing.workspace = true
