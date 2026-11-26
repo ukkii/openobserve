@@ -534,8 +534,13 @@ mod tests {
     use datafusion::{
         arrow::datatypes::{DataType, Field, Schema},
         execution::{SessionStateBuilder, runtime_env::RuntimeEnvBuilder},
+        functions_aggregate::count::count_udaf,
+        physical_expr::aggregate::{AggregateExprBuilder, AggregateFunctionExpr},
         physical_optimizer::PhysicalOptimizerRule,
-        physical_plan::{empty::EmptyExec, expressions::col},
+        physical_plan::{
+            empty::EmptyExec,
+            expressions::{col, lit},
+        },
         prelude::{SessionConfig, SessionContext},
     };
     use datafusion_proto::bytes::physical_plan_from_bytes_with_extension_codec;
@@ -545,6 +550,15 @@ mod tests {
         distributed_plan::codec::get_physical_extension_codec,
         table_provider::empty_table::NewEmptyTable,
     };
+
+    // DataFusion rejects an AggregateExec with neither grouping nor aggregates.
+    fn count_one(schema: &Arc<Schema>) -> Result<Vec<Arc<AggregateFunctionExpr>>> {
+        let count = AggregateExprBuilder::new(count_udaf(), vec![lit(1i32)])
+            .schema(Arc::clone(schema))
+            .alias("COUNT(1)")
+            .build()?;
+        Ok(vec![Arc::new(count)])
+    }
 
     #[test]
     fn test_remote_scan_rule_name() {
@@ -626,8 +640,8 @@ mod tests {
         let agg = AggregateExec::try_new(
             AggregateMode::Partial,
             group_by,
-            vec![],
-            vec![],
+            count_one(&schema)?,
+            vec![None],
             Arc::new(EmptyExec::new(Arc::clone(&schema))),
             Arc::clone(&schema),
         )?;
@@ -722,8 +736,8 @@ mod tests {
         let agg = AggregateExec::try_new(
             AggregateMode::Partial,
             group_by,
-            vec![],
-            vec![],
+            count_one(&schema)?,
+            vec![None],
             Arc::new(EmptyExec::new(Arc::clone(&schema)).with_partitions(4)),
             Arc::clone(&schema),
         )?;

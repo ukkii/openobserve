@@ -239,7 +239,9 @@ pub fn get_record_batches(
         let mut options = RecordBatchOptions::new();
         options = options.with_row_count(Some(batch.num_rows()));
         let batch = RecordBatch::try_new_with_options(schema.clone(), new_columns, &options)
-            .expect("Failed to re-create the record batch");
+            .map_err(|e| {
+                std::io::Error::other(format!("cached file does not match the schema: {e}"))
+            })?;
 
         batches.push(batch);
     }
@@ -444,7 +446,10 @@ pub fn get_aggregation_cache_key_from_request(req: &SearchPartitionRequest) -> u
 
 #[cfg(test)]
 mod tests {
-    use arrow::array::StringArray;
+    use arrow::{
+        array::{Float64Array, StringArray},
+        datatypes::Schema,
+    };
 
     use super::*;
 
@@ -476,6 +481,30 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         assert!(ret.is_err(), "invalid IPC file was accepted");
+    }
+
+    #[test]
+    fn test_get_record_batches_rejects_older_state_layout() {
+        let old = Arc::new(Schema::new(vec![Field::new("p", DataType::Float64, true)]));
+        let batch = RecordBatch::try_new(
+            old.clone(),
+            vec![Arc::new(Float64Array::from(vec![Some(1.0)]))],
+        )
+        .unwrap();
+        let data = serialize_record_batches(old, vec![Arc::new(batch)]).unwrap();
+        let key = "aggregations/org_a/logs/older_layout/0_1.arrow";
+        let path = disk::get_file_path(key).unwrap();
+        std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+        std::fs::write(&path, data).unwrap();
+        let new = Arc::new(Schema::new(vec![
+            Field::new("p", DataType::Float64, true),
+            Field::new("percentile", DataType::Float64, true),
+        ]));
+
+        let ret = get_record_batches("older_layout", key, new);
+
+        let _ = std::fs::remove_file(&path);
+        assert!(ret.is_err(), "a file with fewer state columns was accepted");
     }
 
     #[test]

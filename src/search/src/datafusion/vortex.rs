@@ -255,10 +255,10 @@ mod tests {
         array::{
             IntoArray,
             arrays::{StructArray, VarBinViewArray},
-            expr::{root, select},
             stream::ArrayStreamExt,
         },
         dtype::{DType, FieldNames, Nullability},
+        expr::{root, select},
         file::{OpenOptionsSessionExt, VortexWriteOptions},
         io::session::RuntimeSessionExt,
         session::VortexSession,

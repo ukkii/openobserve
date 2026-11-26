@@ -24,6 +24,7 @@ use datafusion::{
         common_subexpr_eliminate::CommonSubexprEliminate,
         decorrelate_lateral_join::DecorrelateLateralJoin,
         decorrelate_predicate_subquery::DecorrelatePredicateSubquery,
+        eliminate_aggregate_distinct::EliminateAggregateDistinct,
         eliminate_cross_join::EliminateCrossJoin,
         eliminate_duplicated_expr::EliminateDuplicatedExpr,
         eliminate_filter::EliminateFilter,
@@ -48,15 +49,16 @@ use datafusion::{
     },
     physical_optimizer::{
         PhysicalOptimizerRule, aggregate_statistics::AggregateStatistics,
-        combine_partial_final_agg::CombinePartialFinalAggregate, ensure_coop::EnsureCooperative,
+        combine_partial_final_agg::CombinePartialFinalAggregate,
+        eliminate_constant_join::EliminateConstantJoin, ensure_coop::EnsureCooperative,
         ensure_requirements::EnsureRequirements, filter_pushdown::FilterPushdown,
         hash_join_buffering::HashJoinBuffering, join_selection::JoinSelection,
         limit_pushdown::LimitPushdown, limit_pushdown_past_window::LimitPushPastWindows,
         limited_distinct_aggregation::LimitedDistinctAggregation,
         output_requirements::OutputRequirements, projection_pushdown::ProjectionPushdown,
-        pushdown_sort::PushdownSort, sanity_checker::SanityCheckPlan,
-        topk_aggregation::TopKAggregation, topk_repartition::TopKRepartition,
-        update_aggr_exprs::OptimizeAggregateOrder, window_topn::WindowTopN,
+        pushdown_sort::PushdownSort, topk_aggregation::TopKAggregation,
+        topk_repartition::TopKRepartition, update_aggr_exprs::OptimizeAggregateOrder,
+        window_topn::WindowTopN,
     },
     physical_plan::ExecutionPlan,
     prelude::SessionContext,
@@ -182,6 +184,8 @@ pub fn generate_optimizer_rules(
     // PushDownLimit
     rules.push(Arc::new(PushDownLimit::new()));
     rules.push(Arc::new(PushDownFilter::new()));
+    // Must be before SingleDistinctToGroupBy, or min(DISTINCT x) still gets an inner dedup group by
+    rules.push(Arc::new(EliminateAggregateDistinct::new()));
     rules.push(Arc::new(SingleDistinctToGroupBy::new()));
     // The previous optimizations added expressions and projections,
     // that might benefit from the following rules
@@ -227,9 +231,10 @@ pub fn generate_physical_optimizer_rules(
 ) -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> {
     let mut rules: Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> = Vec::with_capacity(32);
 
-    // DataFusion 55.1 defaults in PhysicalOptimizer::new() order; a test guards drift on upgrade.
+    // DataFusion 56 defaults in PhysicalOptimizer::new() order; a test guards drift on upgrade.
     rules.push(Arc::new(OutputRequirements::new_add_mode()));
     rules.push(Arc::new(AggregateStatistics::new()));
+    rules.push(Arc::new(EliminateConstantJoin::new()));
     // Must be before EnsureRequirements: the chosen join mode decides the required distribution
     rules.push(Arc::new(JoinSelection::new()));
     rules.push(Arc::new(LimitedDistinctAggregation::new()));
@@ -251,8 +256,6 @@ pub fn generate_physical_optimizer_rules(
     rules.push(Arc::new(EnsureCooperative::new()));
     // Must be near the end: later plan changes break the dynamic filters' source references
     rules.push(Arc::new(FilterPushdown::new_post_optimization()));
-    // Only validates the plan as left by the rules above it, not the custom rules below
-    rules.push(Arc::new(SanityCheckPlan::new()));
 
     // *********** custom rules ***********
     rules.push(Arc::new(JoinReorderRule::new()));
@@ -376,6 +379,7 @@ mod tests {
         "eliminate_outer_join",
         "push_down_limit",
         "push_down_filter",
+        "eliminate_aggregate_distinct",
         "single_distinct_aggregation_to_group_by",
         "eliminate_group_by_constant",
         "common_sub_expression_eliminate",
@@ -780,6 +784,7 @@ mod tests {
         let mut expected = vec![
             "OutputRequirements",
             "aggregate_statistics",
+            "EliminateConstantJoin",
             "join_selection",
             "LimitedDistinctAggregation",
             "FilterPushdown",
@@ -798,7 +803,6 @@ mod tests {
             "PushdownSort",
             "EnsureCooperative",
             "FilterPushdown(Post)",
-            "SanityCheckPlan",
             "JoinReorderRule",
             "RemoteScanRule",
             "AggregateTopkRule",

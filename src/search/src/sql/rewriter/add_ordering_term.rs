@@ -18,7 +18,10 @@ use std::ops::ControlFlow;
 use config::{TIMESTAMP_COL_NAME, utils::sql::is_complex_query_stmt};
 use infra::errors::Error;
 use sqlparser::{
-    ast::{Expr, Ident, OrderByExpr, OrderByKind, Query, VisitMut, VisitorMut},
+    ast::{
+        Expr, Ident, OrderByExpr, OrderByKind, OrderByOptions, OrderBySort, Query, VisitMut,
+        VisitorMut,
+    },
     dialect::PostgreSqlDialect,
     parser::Parser,
 };
@@ -57,8 +60,12 @@ impl VisitorMut for AddOrderingTermVisitor {
                 kind: OrderByKind::Expressions(vec![OrderByExpr {
                     expr: Expr::Identifier(Ident::new(self.field.clone())),
                     with_fill: None,
-                    options: sqlparser::ast::OrderByOptions {
-                        asc: Some(self.is_asc),
+                    options: OrderByOptions {
+                        sort: Some(if self.is_asc {
+                            OrderBySort::Asc
+                        } else {
+                            OrderBySort::Desc
+                        }),
                         nulls_first: None,
                     },
                 }]),

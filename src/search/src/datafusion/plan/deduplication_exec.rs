@@ -33,7 +33,7 @@ use datafusion::{
         PhysicalSortRequirement,
     },
     physical_plan::{
-        DisplayAs, DisplayFormatType, Distribution, ExecutionPlan, PlanProperties,
+        DisplayAs, DisplayFormatType, Distribution, ExecutionPlan, LimitBehavior, PlanProperties,
         execution_plan::{Boundedness, EmissionType},
         expressions::Column,
         metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet},
@@ -142,8 +142,8 @@ impl ExecutionPlan for DeduplicationExec {
         )))
     }
 
-    fn supports_limit_pushdown(&self) -> bool {
-        true
+    fn limit_behavior(&self) -> LimitBehavior {
+        LimitBehavior::CopyToChildren
     }
 
     fn execute(
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn test_deduplication_exec_supports_limit_pushdown() {
         let exec = make_exec();
-        assert!(exec.supports_limit_pushdown());
+        assert_eq!(exec.limit_behavior(), LimitBehavior::CopyToChildren);
     }
 
     #[test]

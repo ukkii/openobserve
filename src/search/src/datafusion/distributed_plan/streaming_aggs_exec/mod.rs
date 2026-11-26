@@ -329,12 +329,23 @@ pub(crate) fn get_cache_file_path_from_streaming_id(streaming_id: &str) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use datafusion::physical_plan::{
-        ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions,
+    use arrow::datatypes::Schema;
+    use datafusion::{
+        physical_expr::expressions::col,
+        physical_plan::{
+            ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions,
+            aggregates::PhysicalGroupBy,
+        },
     };
 
     use super::*;
     use crate::datafusion::distributed_plan::streaming_aggs_exec::exec::StreamingAggsExec;
+
+    // DataFusion rejects an AggregateExec with neither grouping nor aggregates.
+    fn group_by_col1(schema: &Schema) -> PhysicalGroupBy {
+        let col1 = col("col1", schema).unwrap();
+        PhysicalGroupBy::new_single(vec![(col1, "col1".to_string())])
+    }
 
     #[test]
     fn test_streaming_aggs_cache_insert_max_entries() {
@@ -597,7 +608,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use datafusion::physical_plan::{
-            aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+            aggregates::{AggregateExec, AggregateMode},
             empty::EmptyExec,
         };
 
@@ -611,7 +622,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
@@ -655,7 +666,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use datafusion::physical_plan::{
-            aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+            aggregates::{AggregateExec, AggregateMode},
             empty::EmptyExec,
         };
 
@@ -669,7 +680,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
@@ -710,7 +721,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use datafusion::physical_plan::{
-            aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+            aggregates::{AggregateExec, AggregateMode},
             empty::EmptyExec,
         };
 
@@ -724,7 +735,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
@@ -896,7 +907,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use datafusion::physical_plan::{
-            aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+            aggregates::{AggregateExec, AggregateMode},
             empty::EmptyExec,
         };
 
@@ -910,7 +921,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
@@ -972,7 +983,7 @@ mod tests {
         use datafusion::{
             execution::context::TaskContext,
             physical_plan::{
-                aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+                aggregates::{AggregateExec, AggregateMode},
                 empty::EmptyExec,
             },
         };
@@ -987,7 +998,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
@@ -1020,7 +1031,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use datafusion::physical_plan::{
-            aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+            aggregates::{AggregateExec, AggregateMode},
             empty::EmptyExec,
         };
 
@@ -1034,7 +1045,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
@@ -1179,7 +1190,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use datafusion::physical_plan::{
-            aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+            aggregates::{AggregateExec, AggregateMode},
             empty::EmptyExec,
         };
 
@@ -1193,7 +1204,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
@@ -1229,7 +1240,7 @@ mod tests {
 
         use arrow::datatypes::{DataType, Field, Schema};
         use datafusion::physical_plan::{
-            aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy},
+            aggregates::{AggregateExec, AggregateMode},
             empty::EmptyExec,
         };
 
@@ -1243,7 +1254,7 @@ mod tests {
         let aggregate_plan = Arc::new(
             AggregateExec::try_new(
                 AggregateMode::Partial,
-                PhysicalGroupBy::new_single(vec![]),
+                group_by_col1(&schema),
                 vec![],
                 vec![],
                 input.clone(),
