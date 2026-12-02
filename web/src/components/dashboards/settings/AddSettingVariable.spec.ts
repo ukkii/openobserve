@@ -24,7 +24,6 @@ import OFormCombobox from "@/lib/forms/Combobox/OFormCombobox.vue";
 import OCombobox from "@/lib/forms/Combobox/OCombobox.vue";
 import { addVariable, getDashboard, updateVariable } from "../../../utils/commons";
 
-
 // Mock external dependencies
 vi.mock("vue-i18n", () => ({
   useI18n: () => ({
