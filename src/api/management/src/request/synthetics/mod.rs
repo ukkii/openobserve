@@ -222,7 +222,7 @@ async fn can_deploy_agents(org_id: &str, user_id: &str) -> bool {
     }
     #[cfg(not(feature = "enterprise"))]
     {
-        crate::request::organization::can_read_credentials(org_id, user_id).await
+        can_read_credentials(org_id, user_id).await
     }
 }
 
