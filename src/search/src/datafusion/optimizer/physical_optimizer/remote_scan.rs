@@ -1099,8 +1099,10 @@ mod tests {
 
     async fn assert_cluster_plan_is_sane(sql: &str) {
         let (ctx, plan) = cluster_plan(sql).await;
-        let check = datafusion::physical_optimizer::sanity_checker::SanityCheckPlan::new();
-        if let Err(e) = check.optimize(Arc::clone(&plan), ctx.state().config_options()) {
+        if let Err(e) = datafusion::physical_optimizer::sanity_checker::check_plan_tree_sanity(
+            &plan,
+            &ctx.state().config_options().optimizer,
+        ) {
             panic!(
                 "{sql}: {e}\n{}",
                 datafusion::physical_plan::displayable(plan.as_ref()).indent(false)
