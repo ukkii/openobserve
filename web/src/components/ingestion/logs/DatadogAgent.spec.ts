@@ -30,8 +30,6 @@ vi.mock("@/lib/core/Code/OCodeBlock.vue", () => ({
   },
 }));
 
-vi.mock("@/services/product_analytics", () => ({ default: { track: vi.fn() } }));
-
 const awsConfig = vi.hoisted(() => ({ isCloud: "false", isEnterprise: "false" }));
 vi.mock("@/aws-exports", () => ({ default: awsConfig }));
 
