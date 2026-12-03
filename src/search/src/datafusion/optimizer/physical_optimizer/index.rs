@@ -573,6 +573,7 @@ mod tests {
 
     #[test]
     fn test_fts_like_condition() {
+        crate::datafusion::optimizer::tests::enable_like_optimizer();
         let index_fields = HashSet::from(["name".to_string()]);
         let fts_fields = HashSet::from(["message".to_string()]);
         let fts_like = |value: &str| Condition::Like {
@@ -623,6 +624,7 @@ mod tests {
 
     #[test]
     fn test_fts_like_condition_accepts_every_string_literal_type() {
+        crate::datafusion::optimizer::tests::enable_like_optimizer();
         let fts_fields = HashSet::from(["message".to_string()]);
         let scalars: [fn(Option<String>) -> ScalarValue; 3] = [
             ScalarValue::Utf8,
@@ -650,6 +652,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_index_optimizer_like_keeps_fts_filter() {
+        crate::datafusion::optimizer::tests::enable_like_optimizer();
         let schema = Arc::new(Schema::new(vec![
             Field::new("_timestamp", DataType::Int64, false),
             Field::new("name", DataType::Utf8, false),

@@ -441,6 +441,10 @@ mod tests {
                     (file_data::CacheType::None, 0, 1)
                 );
                 let mut cfg = config::config::init();
+                // keep a switch another test of this binary may have turned on
+                cfg.search.inverted_index_like_optimizer_enabled = config::get_config()
+                    .search
+                    .inverted_index_like_optimizer_enabled;
                 cfg.common.is_local_storage = false;
                 let skip = cfg.memory_cache.skip_size.max(cfg.disk_cache.skip_size);
                 config::CONFIG.store(Arc::new(cfg));
@@ -516,6 +520,10 @@ mod tests {
         let reads = Arc::clone(&store.reads);
         infra::storage::add_account("cache-inspection", Box::new(store)).await;
         let mut cfg = config::config::init();
+        // keep a switch another test of this binary may have turned on
+        cfg.search.inverted_index_like_optimizer_enabled = config::get_config()
+            .search
+            .inverted_index_like_optimizer_enabled;
         cfg.memory_cache.enabled = memory;
         cfg.disk_cache.enabled = disk;
         cfg.common.is_local_storage = !remote;

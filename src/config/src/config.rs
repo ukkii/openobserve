@@ -1973,8 +1973,8 @@ pub struct Search {
     pub inverted_index_count_optimizer_enabled: bool,
     #[env_config(
         name = "ZO_INVERTED_INDEX_LIKE_OPTIMIZER_ENABLED",
-        default = true,
-        help = "Toggle using the inverted index for `col LIKE '%x%'` and `col ILIKE '%x%'`. When off, these predicates are answered by scanning files."
+        default = false,
+        help = "Toggle using the inverted index for `col LIKE '%x%'` and `col ILIKE '%x%'`. Off by default: tokens longer than ZO_INVERTED_INDEX_MAX_TOKEN_LENGTH are not indexed, so a match inside one would be pruned. When off, these predicates are answered by scanning files."
     )]
     pub inverted_index_like_optimizer_enabled: bool,
     #[env_config(

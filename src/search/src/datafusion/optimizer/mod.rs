@@ -356,6 +356,13 @@ mod tests {
         udf::histogram_udf,
     };
 
+    /// The LIKE optimizer is off by default in this fork; tests of it switch it on.
+    pub(crate) fn enable_like_optimizer() {
+        let mut cfg = config::config::init();
+        cfg.search.inverted_index_like_optimizer_enabled = true;
+        config::CONFIG.store(std::sync::Arc::new(cfg));
+    }
+
     const MINUTE_MICROS: i64 = 60_000_000;
 
     // DataFusion 55.1 Optimizer::new() order, as last reviewed against generate_optimizer_rules.
@@ -693,6 +700,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_like_on_index_field_uses_str_match_only_with_use_index() {
+        enable_like_optimizer();
         let schema = Schema::new(vec![
             Field::new("_timestamp", DataType::Int64, false),
             Field::new("name", DataType::Utf8View, true),
