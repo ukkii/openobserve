@@ -250,6 +250,12 @@ mod tests {
         ));
     }
 
+    fn enable_like_optimizer() {
+        let mut cfg = config::config::init();
+        cfg.search.inverted_index_like_optimizer_enabled = true;
+        config::CONFIG.store(Arc::new(cfg));
+    }
+
     fn index_on() -> IndexInfo {
         IndexInfo {
             use_index: true,
@@ -330,6 +336,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_optimizer_physical_plan_like_on_fts_field_keeps_filter() {
+        enable_like_optimizer();
         let (plan, index) = plan_with_index(
             "SELECT count(*) FROM default WHERE message LIKE '%timeout%'",
             true,
@@ -351,6 +358,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_optimizer_physical_plan_like_needs_fts_field_older_than_query() {
+        enable_like_optimizer();
         let sql = "SELECT count(*) FROM default WHERE message LIKE '%timeout%'";
         let start = BASE_TIME.timestamp_micros() + 100;
         for (field_added_at, index_updated_at, uses_index) in [
