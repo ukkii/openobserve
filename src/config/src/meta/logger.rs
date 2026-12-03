@@ -95,8 +95,14 @@ pub fn mark_otel_layer_installed() {
 }
 
 /// Server middleware filter; without an OTel layer `set_parent` WARNs on every request.
-pub fn otel_middleware_enabled(_path: &str) -> bool {
-    middleware_span_wanted(OTEL_LAYER_INSTALLED.load(Ordering::Relaxed))
+pub fn otel_middleware_enabled(path: &str) -> bool {
+    // the span records the query verbatim, and Datadog validate sends its ingestion key there
+    !is_datadog_validate(path)
+        && middleware_span_wanted(OTEL_LAYER_INSTALLED.load(Ordering::Relaxed))
+}
+
+fn is_datadog_validate(path: &str) -> bool {
+    path.starts_with("/datadog/") && path.ends_with("/api/v1/validate")
 }
 
 fn middleware_span_wanted(otel_layer_installed: bool) -> bool {
@@ -111,6 +117,13 @@ fn middleware_span_wanted(otel_layer_installed: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn datadog_validate_gets_no_request_span() {
+        assert!(is_datadog_validate("/datadog/default/api/v1/validate"));
+        assert!(!is_datadog_validate("/datadog/default/api/v2/series"));
+        assert!(!is_datadog_validate("/api/default/_bulk"));
+    }
 
     #[test]
     fn test_custom_time_format_utc() {

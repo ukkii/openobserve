@@ -36,7 +36,10 @@ use http_body_util::{LengthLimitError, Limited};
 use ingestion_common::{
     IngestUser, IngestionRequest, IngestionResponse, IngestionValueType, StreamStatus,
 };
-use openobserve_core::datadog::{self, DatadogError};
+use openobserve_core::{
+    datadog::{self, DatadogError},
+    ingestion::check_memory_circuit_breaker,
+};
 use opentelemetry_proto::tonic::collector::{
     metrics::v1::{ExportMetricsServiceRequest, ExportMetricsServiceResponse},
     trace::v1::ExportTraceServiceResponse,
@@ -127,6 +130,11 @@ pub async fn datadog_wire_limit_middleware(req: Request, next: Next) -> Response
     }
     let body = Body::new(Limited::new(body, DATADOG_MAX_BODY_BYTES));
     next.run(Request::from_parts(parts, body)).await
+}
+
+/// Answers intake with a retryable 503 on a tripped memory breaker, before the body is read.
+pub async fn datadog_memory_breaker_middleware(req: Request, next: Next) -> Response {
+    busy_when_tripped(req, next, || check_memory_circuit_breaker().is_err()).await
 }
 
 /// Reaching this handler means the auth layer accepted the key.
@@ -415,6 +423,13 @@ fn forbidden() -> Response {
         .into_response()
 }
 
+async fn busy_when_tripped(req: Request, next: Next, tripped: impl FnOnce() -> bool) -> Response {
+    if tripped() {
+        return reply(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    next.run(req).await
+}
+
 fn reply(status: StatusCode) -> Response {
     (status, Json(json::json!({}))).into_response()
 }
@@ -445,6 +460,32 @@ mod tests {
             .route(VALIDATE_ROUTE, get(whoami))
             .route("/{org_id}/api/v2/series", post(whoami))
             .route_layer(middleware::from_fn(datadog_auth_middleware))
+    }
+
+    #[tokio::test]
+    async fn a_tripped_breaker_answers_503_without_reading_the_body() {
+        for (tripped, expected) in [
+            (true, StatusCode::SERVICE_UNAVAILABLE),
+            (false, StatusCode::OK),
+        ] {
+            let app = Router::new()
+                .route("/{org_id}/api/v2/series", post(|_: Bytes| async { "ok" }))
+                .route_layer(middleware::from_fn(move |req: Request, next: Next| {
+                    busy_when_tripped(req, next, move || tripped)
+                }));
+            let body = Body::from_stream(futures::stream::once(async move {
+                if tripped {
+                    panic!("the body was read on a tripped breaker");
+                }
+                Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+            }));
+            let req = Request::builder()
+                .method("POST")
+                .uri("/default/api/v2/series")
+                .body(body)
+                .unwrap();
+            assert_eq!(app.oneshot(req).await.unwrap().status(), expected);
+        }
     }
 
     async fn call(method: &str, uri: &str, key: Option<&str>) -> (StatusCode, String) {

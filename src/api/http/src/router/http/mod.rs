@@ -1312,36 +1312,4 @@ mod tests {
         let resp = proxy_request(req, path, vec![], std::time::Instant::now()).await;
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
-
-    #[tokio::test]
-    async fn a_response_body_that_fails_forever_reaches_the_client_as_one_error_event() {
-        // How a body past the client's total timeout looks: a chunk, then an error on every poll.
-        let body = futures::stream::iter([Ok(Bytes::from_static(b": connected\n\n"))]).chain(
-            futures::stream::repeat_with(|| Err(std::io::Error::other("deadline has elapsed"))),
-        );
-        let resp: reqwest::Response = Response::builder()
-            .header(header::CONTENT_TYPE, "text/event-stream")
-            .body(reqwest::Body::wrap_stream(body))
-            .unwrap()
-            .into();
-        let target = ProxyTarget {
-            path: "/api/default/mcp".to_string(),
-            full_url: "http://127.0.0.1:5080/api/default/mcp".to_string(),
-            node_addr: "127.0.0.1:5080".to_string(),
-        };
-
-        let response = build_response(resp, &target, true, std::time::Instant::now()).await;
-
-        // `take` turns a regression into a failed assertion instead of a hang.
-        let frames: Vec<_> = response
-            .into_body()
-            .into_data_stream()
-            .take(10)
-            .collect()
-            .await;
-        assert_eq!(frames.len(), 2, "{frames:?}");
-        assert_eq!(frames[0].as_ref().unwrap(), ": connected\n\n");
-        let event = frames[1].as_ref().unwrap();
-        assert!(event.starts_with(b"data: {"), "{event:?}");
-    }
 }

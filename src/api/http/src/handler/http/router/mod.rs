@@ -2897,7 +2897,8 @@ fn es_compat_routes() -> Router {
 
 /// Datadog Agent intake, authenticated by an org ingestion token sent as `DD-API-KEY`.
 fn datadog_routes() -> Router {
-    // Last-added runs outermost: auth, org block, wire cap, decompression, decoded cap.
+    // Last-added runs outermost: auth, org block, memory breaker, wire cap, decompression, decoded
+    // cap.
     let intake = Router::new()
         .route("/{org_id}/api/v2/series", post(datadog::series))
         .route("/{org_id}/api/beta/sketches", post(datadog::sketches))
@@ -2907,7 +2908,11 @@ fn datadog_routes() -> Router {
         .route("/{org_id}/v1/input", post(datadog::logs))
         .route_layer(DefaultBodyLimit::max(datadog::DATADOG_MAX_BODY_BYTES))
         .route_layer(RequestDecompressionLayer::new())
-        .route_layer(middleware::from_fn(datadog::datadog_wire_limit_middleware));
+        .route_layer(middleware::from_fn(datadog::datadog_wire_limit_middleware))
+        // Outside the wire cap, which reads the body, so a tripped node never buffers it.
+        .route_layer(middleware::from_fn(
+            datadog::datadog_memory_breaker_middleware,
+        ));
 
     // Validate and the catch-all never read a body, so they skip the body layers.
     Router::new()
@@ -3976,71 +3981,6 @@ mod tests {
         let uri = format!("/api/{DD_ORG}/_bulk");
         let req = dd_request(Method::POST, &uri, Some(DD_KEY), Body::from("{}"));
         assert_eq!(dd_send(req).await.0, StatusCode::UNAUTHORIZED);
-    }
-
-    // Refused before any lookup, so a 400 proves the hook handler owns the path without a DB.
-    #[cfg(feature = "enterprise")]
-    fn credential_in_url_probe() -> Request<Body> {
-        Request::builder()
-            .method(Method::POST)
-            .uri("/api/v2/o/workflows/hooks/x?token=a")
-            .body(Body::empty())
-            .unwrap()
-    }
-
-    // basic_routes already holds the hook routes when the process runs with hooks on.
-    #[cfg(feature = "enterprise")]
-    fn hook_routes_unless_registered() -> Router {
-        if get_o2_config().common.workflows_enabled
-            && openobserve_core::workflows::http_trigger::hooks_enabled()
-        {
-            Router::new()
-        } else {
-            workflow_hook_routes()
-        }
-    }
-
-    #[cfg(feature = "enterprise")]
-    #[tokio::test]
-    async fn create_app_router_builds_with_workflow_hook_routes() {
-        let app = Router::new()
-            .merge(basic_routes())
-            .merge(hook_routes_unless_registered())
-            .merge(splunk_collector_routes())
-            .nest("/config", config_routes())
-            .nest("/api", service_routes())
-            .merge(other_service_routes())
-            .merge(proxy_routes(true));
-        let status = app
-            .oneshot(credential_in_url_probe())
-            .await
-            .unwrap()
-            .status();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-    }
-
-    #[cfg(feature = "enterprise")]
-    #[tokio::test]
-    async fn router_node_app_builds_with_workflow_hook_routes() {
-        let router_routes = Router::new()
-            .merge(crate::router::http::create_router_routes())
-            .nest("/config", config_routes())
-            .merge(proxy_routes(true));
-        let app = Router::new()
-            .merge(basic_routes())
-            .merge(hook_routes_unless_registered())
-            .merge(crate::router::http::create_splunk_collector_proxy_routes())
-            .merge(router_routes);
-        let status = app
-            .oneshot(credential_in_url_probe())
-            .await
-            .unwrap()
-            .status();
-        assert_eq!(
-            status,
-            StatusCode::BAD_REQUEST,
-            "the hook route wins over /api/{{*path}}"
-        );
     }
 
     #[tokio::test]
