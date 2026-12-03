@@ -501,11 +501,12 @@ impl Writer {
             wal.write(&entry).context(WalSnafu)?;
             tokio::task::coop::consume_budget().await;
         }
-        drop(wal);
 
         // Write into Memtable - pure IO, no CPU-intensive processing
         let start = std::time::Instant::now();
         let mut mem = self.memtable.write().await;
+        // a rotation from another task must not freeze this WAL before its rows reach the memtable
+        drop(wal);
         let mem_lock_time = start.elapsed().as_millis() as f64;
         metrics::INGEST_MEMTABLE_LOCK_TIME
             .with_label_values(&[&self.key.org_id])
