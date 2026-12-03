@@ -324,11 +324,8 @@ impl Destination {
         self.url = url_origin(&self.url);
         clear(self.headers.iter_mut().flat_map(|h| h.values_mut()));
         redact_metadata(&mut self.metadata);
-        if let Some(previous) = self.slack_app.previous_webhook.as_mut() {
-            previous.url = url_origin(&previous.url);
-            clear(previous.headers.iter_mut().flat_map(|h| h.values_mut()));
-            redact_metadata(&mut previous.metadata);
-        }
+        // the previous webhook only serves a rollback, which a reader cannot perform
+        self.slack_app.previous_webhook = None;
     }
 
     fn with_slack_app(mut self, target: meta_dest::SlackAppTarget) -> Self {
@@ -538,11 +535,7 @@ fn is_plain_metadata(key: &str) -> bool {
 
 /// Other keys may hold credentials, e.g. `routing_key` or older `credential_<field>` copies.
 fn redact_metadata(metadata: &mut HashMap<String, String>) {
-    for (key, value) in metadata.iter_mut() {
-        if !is_plain_metadata(key) {
-            *value = url_origin(value);
-        }
-    }
+    metadata.retain(|key, _| is_plain_metadata(key));
 }
 
 fn clear<'a>(values: impl Iterator<Item = &'a mut String>) {
@@ -998,23 +991,17 @@ mod tests {
         let json = serde_json::to_value(&d).unwrap();
         assert_eq!(json["url"], "https://hooks.example.com:8443");
         assert_eq!(json["headers"]["Authorization"], "");
-        assert_eq!(json["metadata"]["routing_key"], "");
         assert_eq!(json["metadata"]["render_format"], "slack");
-        assert_eq!(
-            json["metadata"]["credential_webhookUrl"],
-            "https://hooks.slack.com"
-        );
         assert_eq!(json["metadata"]["credential_channel"], "#operations");
-        assert_eq!(
-            json["metadata"]["credential_auth"], "",
-            "an unknown key is blanked"
-        );
-        assert_eq!(json["metadata"]["Routing_Key"], "");
-        assert_eq!(json["previous_webhook"]["url"], "https://hooks.slack.com");
-        assert_eq!(
-            json["previous_webhook"]["metadata"]["slack_channel_id"],
-            "C0FAKE00001"
-        );
+        for key in [
+            "routing_key",
+            "credential_webhookUrl",
+            "credential_auth",
+            "Routing_Key",
+        ] {
+            assert!(json["metadata"].get(key).is_none(), "{key} survived");
+        }
+        assert!(json["previous_webhook"].is_null());
         assert_eq!(json["channel_id"], "C0FAKE00001", "non-secret fields stay");
     }
 

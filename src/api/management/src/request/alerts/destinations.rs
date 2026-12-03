@@ -944,6 +944,9 @@ async fn redact_unwritable(org_id: &str, user_id: &str, items: &mut [Destination
     if names.is_empty() || can_write_every_destination(org_id, user_id).await {
         return;
     }
+    // OSS has no per-destination grant, so the org-wide answer holds for every item
+    #[cfg(not(feature = "enterprise"))]
+    let names: Vec<String> = Vec::new();
     let writable: std::collections::HashSet<String> = futures::stream::iter(names)
         .map(|name| async move {
             can_write_destination(org_id, user_id, &name)
