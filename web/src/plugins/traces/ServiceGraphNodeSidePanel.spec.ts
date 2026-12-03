@@ -436,11 +436,26 @@ describe("ServiceGraphNodeSidePanel", () => {
       expect(wrapper.find('[data-test="service-graph-node-panel-tabs"]').exists()).toBe(false);
     });
 
-    it("should default to the operations tab panel", async () => {
+    it("opens an instrumented service on its endpoints", async () => {
+      await flushPromises();
+      expect(wrapper.find('[data-test="service-graph-side-panel-endpoints"]').exists()).toBe(true);
+      expect(
+        wrapper.find('[data-test="service-graph-side-panel-recent-operations"]').exists(),
+      ).toBe(false);
+    });
+
+    it("opens a dependency on its operations, without an endpoints tab", async () => {
+      wrapper = mountPanel({
+        streamFilter: "default",
+        selectedNode: { ...baseNode, name: "postgres", service_type: "database" },
+      });
       await flushPromises();
       expect(
         wrapper.find('[data-test="service-graph-side-panel-recent-operations"]').exists(),
       ).toBe(true);
+      expect(wrapper.find('[data-test="service-graph-node-panel-tab-endpoints"]').exists()).toBe(
+        false,
+      );
     });
   });
 
@@ -573,6 +588,8 @@ describe("ServiceGraphNodeSidePanel", () => {
         data: { hits: [] },
       } as any);
       wrapper = mountPanel({ streamFilter: "default" });
+      await flushPromises();
+      (wrapper.vm as any).activeTab = "operations";
       await flushPromises();
       const panel = wrapper.find('[data-test="service-graph-side-panel-recent-operations"]');
       expect(panel.exists()).toBe(true);

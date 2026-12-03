@@ -182,6 +182,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             data-test="service-graph-node-panel-tabs"
           >
             <OTab
+              v-if="!isInferred"
+              name="endpoints"
+              :label="t('traces.serviceGraphNodeSidePanel.endpoints')"
+              class="capitalize"
+              data-test="service-graph-node-panel-tab-endpoints"
+            />
+            <OTab
               name="operations"
               :label="t('traces.serviceGraphNodeSidePanel.operations')"
               class="capitalize"
@@ -268,6 +275,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           </ODropdown>
         </div>
         <OTabPanels v-model="activeTab" animated>
+          <OTabPanel
+            v-if="!isInferred"
+            name="endpoints"
+            class="panel-section mb-0! p-0!"
+            data-test="service-graph-side-panel-endpoints"
+          >
+            <ServiceEndpointsTab
+              :stream="streamFilter || 'default'"
+              :service-filter="serviceFilter()"
+              :start-time="timeRange.startTime"
+              :end-time="timeRange.endTime"
+              :node-key="selectedNode?.id"
+              @view-traces="viewEndpointTraces"
+            />
+          </OTabPanel>
+
           <!-- Operations Tab -->
           <OTabPanel
             name="operations"
@@ -647,6 +670,8 @@ import OSkeleton from "@/lib/feedback/Skeleton/OSkeleton.vue";
 import OEmptyState from "@/lib/core/EmptyState/OEmptyState.vue";
 import { toast } from "@/lib/feedback/Toast/useToast";
 import ServiceCatalogBarCell from "./components/ServiceCatalogBarCell.vue";
+import ServiceEndpointsTab from "./components/ServiceEndpointsTab.vue";
+import { formatRequestCount, formatSpanLatency } from "./serviceEndpoints";
 
 const TelemetryCorrelationDashboard = defineAsyncComponent(
   () => import("@/plugins/correlation/TelemetryCorrelationDashboard.vue"),
@@ -915,6 +940,7 @@ export default defineComponent({
     OCheckbox,
     OIcon,
     ServiceCatalogBarCell,
+    ServiceEndpointsTab,
     AgentNodeBehaviorTab,
     OAgentBadges,
   },
@@ -1502,7 +1528,9 @@ export default defineComponent({
     );
 
     // Active tab state
-    const activeTab = ref<string>("operations");
+    // Endpoints answer "what does this service serve"; inferred dependencies have no server spans.
+    const defaultTab = () => (props.selectedNode?.service_type ? "operations" : "endpoints");
+    const activeTab = ref<string>(defaultTab());
 
     // Recent Operations State
     const operationsViewMode = ref<"aggregated" | "spans">("aggregated");
@@ -1824,15 +1852,7 @@ export default defineComponent({
     };
 
     // Helper: Format Number (without unit)
-    const formatNumber = (num: number): string => {
-      if (num >= 1000000) {
-        return (num / 1000000).toFixed(1) + "M";
-      }
-      if (num >= 1000) {
-        return (num / 1000).toFixed(1) + "K";
-      }
-      return num.toString();
-    };
+    const formatNumber = formatRequestCount;
 
     // Helper: Format Latency
     const formatLatency = (nanoseconds: number): string => {
@@ -1845,13 +1865,7 @@ export default defineComponent({
     };
 
     // Helper: Format Operation Latency (from microseconds)
-    const formatOperationLatency = (microseconds: number): string => {
-      if (!microseconds || microseconds === 0) return "N/A";
-      if (microseconds < 1000) return `${microseconds.toFixed(0)}μs`;
-      const milliseconds = microseconds / 1000;
-      if (milliseconds < 1000) return `${milliseconds.toFixed(1)}ms`;
-      return `${(milliseconds / 1000).toFixed(2)}s`;
-    };
+    const formatOperationLatency = formatSpanLatency;
 
     // Helper: Format Span Timestamp (from nanoseconds)
     const formatSpanTimestamp = (nanoseconds: number): string => {
@@ -2362,7 +2376,7 @@ export default defineComponent({
         metricsCorrelationData.value = null;
         metricsCorrelationError.value = null;
         metricsCorrelationLoaded.value = false;
-        activeTab.value = "operations";
+        activeTab.value = defaultTab();
         localRangeFilters.value.clear();
         rangeFiltersVersion.value++;
       },
@@ -2403,6 +2417,22 @@ export default defineComponent({
         maxDurationMicros: params.maxDurationMicros,
         timeRange: props.timeRange,
         mode: params.mode || "spans",
+      });
+    };
+
+    // dd-trace spans carry the endpoint in datadog_resource, OTel spans in operation_name.
+    const viewEndpointTraces = (p: {
+      endpoint: string;
+      fromDatadog: boolean;
+      errorsOnly: boolean;
+      minDurationMicros?: number;
+    }) => {
+      navigateToTraces({
+        ...(p.fromDatadog
+          ? { resourceFilter: { field: "datadog_resource", value: p.endpoint } }
+          : { operationName: p.endpoint }),
+        errorsOnly: p.errorsOnly,
+        minDurationMicros: p.minDurationMicros,
       });
     };
 
@@ -2613,6 +2643,8 @@ export default defineComponent({
       operationsTableColumns,
       operationsTableRows,
       navigateToTraces,
+      viewEndpointTraces,
+      serviceFilter,
       // Dynamic resource tabs (OTEL platforms)
       availableResourceTabConfigs,
       activeResourceTabConfigs,
