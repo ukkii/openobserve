@@ -710,8 +710,16 @@ describe("ServiceGraphSidePanel.vue", () => {
       // service resolves with k8s/aws/etc schema groups; not available in unit tests
     });
 
-    it("should default to operations tab on mount", () => {
+    it("should default to the endpoints tab for an instrumented service", () => {
       wrapper = createWrapper({ streamFilter: "default" });
+      expect(wrapper.vm.activeTab).toBe("endpoints");
+    });
+
+    it("should default to the operations tab for an inferred dependency", () => {
+      wrapper = createWrapper({
+        streamFilter: "default",
+        selectedNode: { id: "postgres", name: "postgres", service_type: "database" },
+      });
       expect(wrapper.vm.activeTab).toBe("operations");
     });
   });
