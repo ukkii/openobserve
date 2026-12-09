@@ -2939,7 +2939,7 @@ pub struct Limit {
         help = "How long unstarred query history entries are kept, in days. Starred entries are kept until deleted. 0 or less removes the age limit; each user still keeps at most 500 unstarred entries per source (logs, traces, metrics, dbm, profiles), the oldest of that source pruned first. It does not stop collection, ZO_QUERY_HISTORY_ENABLED=false does."
     )]
     pub query_history_retention_days: i64,
-    #[env_config(name = "ZO_ALERT_SCHEDULE_TIMEOUT", default = 90)] // seconds
+    #[env_config(name = "ZO_ALERT_SCHEDULE_TIMEOUT", default = 300)] // seconds
     pub alert_schedule_timeout: i64,
     #[env_config(
         name = "ZO_ALERT_PREVIEW_TIMERANGE_MINUTES",
