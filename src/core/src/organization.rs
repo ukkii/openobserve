@@ -65,8 +65,17 @@ use crate::{
 };
 
 const MASKED_TOKEN: &str = "NOT_AVAILABLE";
-// API version and public dashboard route prefixes: such an org id makes `/api/<id>/` ambiguous.
-const RESERVED_ORG_IDS: [&str; 4] = ["v1", "v2", "v3", "public_dashboards"];
+/// Org ids that auto-provisioning refuses: a static `/api/<segment>/` route wins over `/api/{org_id}/...`.
+pub const RESERVED_ORG_IDS: [&str; 8] = [
+    "v1",
+    "v2",
+    "v3",
+    "invites",
+    "public",
+    "public_dashboards",
+    "slack",
+    "status_pages_public",
+];
 
 /// Checks if a service account token should be masked
 /// Returns true if:
@@ -1719,6 +1728,20 @@ mod tests {
     #[test]
     fn test_validate_auto_created_org_id_rejects_the_public_dashboards_prefix() {
         for org_id in ["public_dashboards", "Public_Dashboards"] {
+            let err = validate_auto_created_org_id(org_id).unwrap_err();
+            assert!(err.to_string().contains("reserved"), "{org_id}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_validate_auto_created_org_id_rejects_static_api_prefixes() {
+        for org_id in [
+            "status_pages_public",
+            "Status_Pages_Public",
+            "slack",
+            "public",
+            "invites",
+        ] {
             let err = validate_auto_created_org_id(org_id).unwrap_err();
             assert!(err.to_string().contains("reserved"), "{org_id}: {err}");
         }
