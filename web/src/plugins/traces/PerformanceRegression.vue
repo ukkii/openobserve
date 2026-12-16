@@ -55,7 +55,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         </template>
       </OSelect>
       <OSelect
-        class="max-w-32 max-md:max-w-none max-md:flex-1"
+        class="max-md:flex-1 md:max-w-64"
         size="sm"
         :searchable="false"
         :aria-label="t('traces.performanceRegression.period')"
@@ -79,9 +79,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         @click="refresh"
       />
       <span
-        v-if="serviceNames.length >= REGRESSION_SERVICE_LIMIT"
-        class="text-text-secondary text-xs"
+        v-if="services.isError.value && selectedServices.length"
+        role="alert"
+        class="text-status-negative text-xs"
       >
+        {{ t("traces.performanceRegression.serviceFailed") }}
+      </span>
+      <span v-else-if="discovered?.limited" class="text-text-secondary text-xs">
         {{ t("traces.performanceRegression.serviceLimit", { limit: REGRESSION_SERVICE_LIMIT }) }}
       </span>
     </div>
@@ -107,13 +111,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         <OIcon name="schedule" size="xs" />
         {{ raw(range.timezone) }}
       </span>
-      <span v-if="result?.rows.some((row) => row.p95Change == null)" class="ms-auto max-md:ms-0">
+      <span
+        v-if="missingWeekday"
+        class="text-text-body ms-auto max-md:ms-0"
+        data-test="performance-regression-no-baseline"
+      >
+        {{ t("traces.performanceRegression.missingWeekday") }}
+      </span>
+      <span
+        v-else-if="result?.rows.some((row) => row.p95Change == null)"
+        class="ms-auto max-md:ms-0"
+      >
         {{ t("traces.performanceRegression.missing") }}
       </span>
     </div>
 
     <div
-      class="card-container bg-surface-base border-border-default rounded-surface min-h-0 min-w-0 flex-1 overflow-hidden border"
+      class="card-container bg-surface-base border-border-default rounded-surface @container min-h-0 min-w-0 flex-1 overflow-hidden border"
     >
       <OEmptyState
         v-if="!range"
@@ -130,12 +144,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         @action="refresh"
       />
       <OEmptyState
-        v-else-if="services.isError.value || comparison.isError.value"
+        v-else-if="(!selectedServices.length && services.isError.value) || comparison.isError.value"
         variant="error"
         :title="
-          services.isError.value
-            ? t('traces.performanceRegression.serviceFailed')
-            : t('traces.performanceRegression.loadFailed')
+          comparison.isError.value
+            ? t('traces.performanceRegression.loadFailed')
+            : t('traces.performanceRegression.serviceFailed')
         "
         :action-label="t('common.retry')"
         data-test="performance-regression-error"
@@ -149,8 +163,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
       <OSkeleton
         v-else-if="
           searchObj.loadingStream ||
-          services.isPending.value ||
-          (selectedServices.length && comparison.isPending.value)
+          (selectedServices.length ? comparison.isPending.value : services.isPending.value)
         "
         class="h-full w-full"
         variant="button"
@@ -188,6 +201,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         :columns="columns"
         :data="result.rows"
         :row-key="rowKey"
+        v-model:expanded-ids="expandedIds"
+        expansion="single"
+        expand-on-row-click
+        :active-row-index="expandedIndex"
+        :cell-overflow-tooltip="false"
         sorting="client"
         sort-by="p95Change"
         sort-order="desc"
@@ -197,7 +215,19 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         :show-global-filter="false"
         :frame="false"
         data-test="performance-regression-table"
+        @pagination-change="closeExpansion"
+        @sort-change="closeExpansion"
       >
+        <template #expansion="{ row }">
+          <RegressionDependencies
+            v-if="active && range && expandedIds.includes(rowKey(row))"
+            :key="rowKey(row)"
+            :org="org"
+            :stream="stream"
+            :row="row"
+            :windows="range"
+          />
+        </template>
         <template #cell-endpoint="{ row }">
           <span class="block wrap-anywhere whitespace-normal">{{ raw(row.endpoint) }}</span>
           <span
@@ -225,9 +255,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, watch } from "vue";
+import { computed, onActivated, onDeactivated, ref, shallowRef, watch } from "vue";
 import { useStore } from "vuex";
-import { useQuery } from "@tanstack/vue-query";
+import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { useOrgId } from "@/composables/query/useOrgId";
 import useTraces from "@/composables/useTraces";
 import OButton from "@/lib/core/Button/OButton.vue";
@@ -245,6 +275,7 @@ import { formatTimeWithSuffix } from "@/utils/formatters";
 import {
   REGRESSION_SERVICE_LIMIT,
   regressionQuery,
+  regressionSchemaKey,
   regressionServicesQuery,
   regressionWindows,
   type RegressionDays,
@@ -252,11 +283,13 @@ import {
   type RegressionRow,
 } from "@/services/performance_regression.queries";
 import { ENDPOINTS_LIMIT } from "./serviceEndpoints";
+import RegressionDependencies from "./RegressionDependencies.vue";
 
 const props = defineProps<{ streamLoadFailed?: boolean }>();
 const emit = defineEmits<{ "retry-streams": [] }>();
 const { t } = useI18nTyped();
 const store = useStore();
+const client = useQueryClient();
 const org = useOrgId();
 const { searchObj } = useTraces();
 const canRetryStreams = computed(() => props.streamLoadFailed && !searchObj.loadingStream);
@@ -273,10 +306,12 @@ const selectedServices = ref<string[]>([]);
 const queriedServices = ref<string[]>([]);
 const batching = computed(() => selectedServices.value.length > 0 && !queriedServices.value.length);
 const serviceFilter = ref("");
-const serviceNames = ref<string[]>([]);
-const days = ref<RegressionDays>(1);
+const days = ref<RegressionDays>("weekday");
 const now = ref(Date.now());
+const range = computed(() => regressionWindows(days.value, timezone.value, now.value));
+const discoveryRange = shallowRef(range.value);
 const periods = computed(() => [
+  { label: t("traces.performanceRegression.weekday"), value: "weekday" },
   { label: t("traces.performanceRegression.oneDay"), value: 1 },
   { label: t("traces.performanceRegression.threeDays"), value: 3 },
   { label: t("traces.performanceRegression.sevenDays"), value: 7 },
@@ -286,40 +321,38 @@ watch(
   () => {
     selectedServices.value = [];
     serviceFilter.value = "";
-    serviceNames.value = [];
-    now.value = Date.now();
+    syncClock();
   },
   { flush: "sync" },
 );
-watch(
-  [days, timezone],
-  () => {
-    now.value = Date.now();
-  },
-  { flush: "sync" },
-);
+watch([days, timezone], () => syncClock(), { flush: "sync" });
 watch(
   [selectedServices, active],
   ([names, enabled], [previous], onCleanup) => {
     if (names !== previous) queriedServices.value = [];
     if (!enabled || !batching.value) return;
-    const timer = setTimeout(() => {
-      now.value = Date.now();
-      queriedServices.value = names;
-    }, 300);
+    const timer = setTimeout(() => applySelection(Date.now()), 300);
     onCleanup(() => clearTimeout(timer));
   },
   { flush: "sync" },
 );
-const range = computed(() => regressionWindows(days.value, timezone.value, now.value));
-const queryRange = computed(() => (active.value && !batching.value ? range.value : null));
+function syncClock(stamp = Date.now()) {
+  now.value = stamp;
+  discoveryRange.value = range.value;
+}
+function applySelection(stamp: number) {
+  now.value = stamp;
+  if (range.value?.splitUs !== discoveryRange.value?.splitUs) discoveryRange.value = range.value;
+  queriedServices.value = selectedServices.value;
+}
 onDeactivated(() => {
   active.value = false;
 });
 onActivated(() => {
   const stamp = Date.now();
   const next = regressionWindows(days.value, timezone.value, stamp);
-  if (next?.splitUs !== range.value?.splitUs) now.value = stamp;
+  if (batching.value) applySelection(stamp);
+  else if (next?.splitUs !== range.value?.splitUs) syncClock(stamp);
   active.value = true;
 });
 const dates = computed(() => {
@@ -335,22 +368,29 @@ const dates = computed(() => {
   });
   return {
     current: date.formatRange(w.splitUs / 1000, w.endUs / 1000),
-    previous: date.formatRange(w.startUs / 1000, w.splitUs / 1000 - 1),
+    previous: date.formatRange(w.startUs / 1000, w.previousEndUs / 1000 - 1),
     time: time.format(w.endUs / 1000),
   };
 });
 const services = useQuery(
-  computed(() => regressionServicesQuery(org.value, stream.value, queryRange.value)),
+  computed(() =>
+    regressionServicesQuery(org.value, stream.value, active.value ? discoveryRange.value : null),
+  ),
 );
-// Keep the current stream's options usable while an updated cutoff reloads the list.
+const refreshOptions = shallowRef<typeof services.data.value>();
 watch(
-  services.data,
-  (names) => {
-    if (names) serviceNames.value = names;
+  [org, stream, days, timezone, () => discoveryRange.value?.splitUs],
+  () => {
+    refreshOptions.value = undefined;
   },
-  { immediate: true },
+  { flush: "sync" },
 );
-const available = computed(() => [...new Set([...serviceNames.value, ...selectedServices.value])]);
+const discovered = computed(() =>
+  services.isPending.value ? refreshOptions.value : services.data.value,
+);
+const available = computed(() => [
+  ...new Set([...(discovered.value?.names ?? []), ...selectedServices.value]),
+]);
 const options = computed(() => available.value.map((name) => ({ label: raw(name), value: name })));
 const matches = computed(() => {
   const term = serviceFilter.value.trim().toLowerCase();
@@ -361,13 +401,41 @@ const allMatched = computed(() => {
   return [...matches.value].every((name) => selected.has(name));
 });
 const comparison = useQuery(
-  computed(() => regressionQuery(org.value, stream.value, queriedServices.value, queryRange.value)),
+  computed(() =>
+    regressionQuery(
+      org.value,
+      stream.value,
+      queriedServices.value,
+      active.value ? range.value : null,
+    ),
+  ),
 );
 const result = comparison.data;
+const expandedIds = ref<string[]>([]);
+const expandedIndex = computed(() =>
+  expandedIds.value.length
+    ? result.value?.rows.findIndex((row) => rowKey(row) === expandedIds.value[0])
+    : null,
+);
+function closeExpansion() {
+  expandedIds.value = [];
+}
+watch(
+  [active, org, stream, selectedServices, range, result, comparison.dataUpdatedAt],
+  closeExpansion,
+  { flush: "sync" },
+);
+const missingWeekday = computed(() => {
+  const rows = result.value?.rows;
+  return (
+    days.value === "weekday" &&
+    rows?.some((row) => row.current.requests > 0) &&
+    rows.every((row) => row.previous.requests === 0)
+  );
+});
 const lastRunAt = computed(() => {
-  if (!services.isSuccess.value) return null;
-  if (!selectedServices.value.length) return services.dataUpdatedAt.value;
-  return comparison.isSuccess.value ? comparison.dataUpdatedAt.value : null;
+  const query = selectedServices.value.length ? comparison : services;
+  return query.isSuccess.value ? query.dataUpdatedAt.value : null;
 });
 
 function setServices(value: SelectModelValue) {
@@ -386,18 +454,21 @@ function rowKey(row: RegressionRow) {
   return JSON.stringify([row.service, row.endpoint]);
 }
 function setDays(value: unknown) {
-  if (value === 1 || value === 3 || value === 7) days.value = value;
+  if (value === "weekday" || value === 1 || value === 3 || value === 7) days.value = value;
 }
 function refresh() {
+  closeExpansion();
   if (canRetryStreams.value) return emit("retry-streams");
   if (!stream.value || !range.value || !org.value) return;
   const stamp = Date.now();
-  if (stamp !== now.value) {
-    now.value = stamp;
-    return;
-  }
-  void services.refetch();
-  if (queriedServices.value.length) void comparison.refetch();
+  refreshOptions.value = discovered.value;
+  void client.invalidateQueries({
+    queryKey: regressionSchemaKey(org.value, stream.value),
+    refetchType: "none",
+  });
+  if (stamp * 1000 === discoveryRange.value?.endUs) void services.refetch();
+  if (stamp === now.value && queriedServices.value.length) void comparison.refetch();
+  syncClock(stamp);
 }
 
 function percent(value: number, signed = false) {

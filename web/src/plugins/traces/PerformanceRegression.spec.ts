@@ -17,15 +17,34 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { createStore } from "vuex";
 import { reactive } from "vue";
-import { withQueryClient } from "@/test/unit/helpers/queryClient";
+import { queryClient } from "@/composables/query/queryClient";
 import i18n from "@/locales";
 import OSelect from "@/lib/forms/Select/OSelect.vue";
 import ORefreshButton from "@/lib/core/RefreshButton/ORefreshButton.vue";
 import OTable from "@/lib/core/Table/OTable.vue";
 import PerformanceRegression from "./PerformanceRegression.vue";
-import type { RegressionWindows } from "@/services/performance_regression.queries";
+import {
+  regressionSchemaKey,
+  type RegressionDays,
+  type RegressionWindows,
+} from "@/services/performance_regression.queries";
 
 const { list, compare } = vi.hoisted(() => ({ list: vi.fn(), compare: vi.fn() }));
+const dependencies = vi.hoisted(() => vi.fn());
+vi.mock("@/services/performance_dependencies.queries", () => ({
+  DEPENDENCY_LIMIT: 100,
+  dependencyQuery: (
+    org: string,
+    stream: string,
+    row: { service: string; endpoint: string },
+    range: RegressionWindows | null,
+    enabled = true,
+  ) => ({
+    queryKey: ["dependencies", org, stream, row, range],
+    enabled: enabled && !!range,
+    queryFn: ({ signal }: { signal: AbortSignal }) => dependencies(org, stream, row, range, signal),
+  }),
+}));
 const stream = reactive({ value: "default" });
 const searchObj = reactive({
   loadingStream: false,
@@ -84,8 +103,9 @@ beforeEach(() => {
   stream.value = "default";
   searchObj.loadingStream = false;
   searchObj.data.stream.streamLists = [{ value: "default" }, { value: "production" }];
-  list.mockReset().mockResolvedValue(["shop", "billing"]);
+  list.mockReset().mockResolvedValue({ names: ["shop", "billing"], limited: false });
   compare.mockReset().mockResolvedValue(result);
+  dependencies.mockReset().mockResolvedValue({ rows: [], unsupported: false, truncated: false });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -102,11 +122,11 @@ async function open(failed = false) {
     },
     {
       props: { failed },
-      global: { plugins: [i18n, store, withQueryClient()] },
+      global: { plugins: [i18n, store] },
     },
   );
   await flushPromises();
-  async function select(index: number, value: string[] | number) {
+  async function select(index: number, value: string[] | RegressionDays) {
     wrapper.findAllComponents(OSelect)[index].vm.$emit("update:modelValue", value);
     await flushPromises();
   }
@@ -119,11 +139,96 @@ async function open(failed = false) {
       await vi.advanceTimersByTimeAsync(300);
       await flushPromises();
     },
-    days: (value: number) => select(1, value),
+    days: (value: RegressionDays) => select(1, value),
   };
 }
 
 describe("Performance Regression", () => {
+  it("only requests one expanded service and endpoint, and cancels it on switch or collapse", async () => {
+    dependencies.mockReturnValue(new Promise(() => {}));
+    compare.mockResolvedValue({
+      ...result,
+      rows: [result.rows[2], { ...result.rows[2], service: "billing" }],
+    });
+    const { wrapper, choose } = await open();
+    await choose(["shop", "billing"]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(dependencies).not.toHaveBeenCalled();
+    const details = () => wrapper.findAll('[data-test="regression-dependencies"]');
+    await wrapper.get('[data-test="o2-table-expand-0"]').trigger("click");
+    await flushPromises();
+    expect(details()).toHaveLength(1);
+    expect(dependencies).toHaveBeenCalledExactlyOnceWith(
+      "acme",
+      "default",
+      result.rows[2],
+      compare.mock.calls[0][3],
+      expect.any(AbortSignal),
+    );
+    await wrapper.get('[data-test="o2-table-row-1"]').trigger("click");
+    await flushPromises();
+    expect(dependencies.mock.calls[0][4].aborted).toBe(true);
+    expect(details()).toHaveLength(1);
+    expect(details()[0].text()).toContain("billing");
+    expect(dependencies.mock.calls[1][2]).toMatchObject({
+      service: "billing",
+      endpoint: "GET /slower",
+    });
+    await wrapper.get('[data-test="o2-table-expand-1"]').trigger("click");
+    await flushPromises();
+    expect(details()).toHaveLength(0);
+    expect(dependencies.mock.calls[1][4].aborted).toBe(true);
+  });
+
+  it.each(["refresh", "period", "selection", "org", "stream", "deactivate", "result"])(
+    "closes dependency details on %s without another lookup",
+    async (scope) => {
+      dependencies.mockReturnValue(new Promise(() => {}));
+      const { wrapper, service, store, days } = await open();
+      await service();
+      await wrapper.get('[data-test="o2-table-expand-2"]').trigger("click");
+      await flushPromises();
+      expect(dependencies).toHaveBeenCalledTimes(1);
+      if (scope === "refresh") wrapper.getComponent(ORefreshButton).vm.$emit("click");
+      if (scope === "period") await days(3);
+      if (scope === "selection") await service("billing");
+      if (scope === "org") store.state.selectedOrganization.identifier = "other";
+      if (scope === "stream") stream.value = "production";
+      if (scope === "result")
+        queryClient.setQueryData(["compare", ...compare.mock.calls[0]], {
+          ...result,
+          rows: [result.rows[2]],
+        });
+      if (scope === "deactivate") {
+        await wrapper.setProps({ active: false });
+        await wrapper.setProps({ active: true });
+      }
+      await flushPromises();
+      expect(wrapper.find('[data-test="regression-dependencies"]').exists()).toBe(false);
+      expect(dependencies.mock.calls[0][4].aborted).toBe(true);
+      expect(dependencies).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not reopen an old dependency when returning to the first page", async () => {
+    compare.mockResolvedValue({
+      ...result,
+      rows: Array.from({ length: 51 }, (_, index) => ({
+        ...result.rows[2],
+        endpoint: `GET /${index}`,
+      })),
+    });
+    const { wrapper, service } = await open();
+    await service();
+    await wrapper.get('[data-test="o2-table-expand-0"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="regression-dependencies"]').exists()).toBe(true);
+    await wrapper.get('[data-test="o2-table-next-page-btn"]').trigger("click");
+    await wrapper.get('[data-test="o2-table-prev-page-btn"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="regression-dependencies"]').exists()).toBe(false);
+    expect(dependencies).toHaveBeenCalledTimes(1);
+  });
   it("combines a selection burst into one comparison and identifies equal endpoints by service", async () => {
     compare.mockResolvedValue({
       ...result,
@@ -168,7 +273,10 @@ describe("Performance Regression", () => {
   });
 
   it("adds and removes just the filtered matches while preserving earlier choices", async () => {
-    list.mockResolvedValue(["shop", "ht-web-v2-alpha", "ht-web-v2-beta", "ht-calendar"]);
+    list.mockResolvedValue({
+      names: ["shop", "ht-web-v2-alpha", "ht-web-v2-beta", "ht-calendar"],
+      limited: false,
+    });
     const { wrapper, choose } = await open();
     const [picker] = wrapper.findAllComponents(OSelect);
     await choose(["shop", "ht-web-v2-alpha"]);
@@ -198,7 +306,7 @@ describe("Performance Regression", () => {
     await days(7);
     await choose(["shop", "billing"]);
     await vi.advanceTimersByTimeAsync(300);
-    list.mockResolvedValue(["shop"]);
+    list.mockResolvedValue({ names: ["shop"], limited: false });
     await days(1);
     const [picker] = wrapper.findAllComponents(OSelect);
     expect(picker.props("modelValue")).toEqual(["shop", "billing"]);
@@ -225,18 +333,31 @@ describe("Performance Regression", () => {
     const { wrapper, choose, days } = await open();
     await choose(["billing"]);
     await vi.advanceTimersByTimeAsync(300);
-    list.mockResolvedValue(Array.from({ length: 999 }, (_, i) => `svc-${i}`));
+    list.mockResolvedValue({
+      names: Array.from({ length: 999 }, (_, i) => `svc-${i}`),
+      limited: false,
+    });
     await days(3);
     expect(wrapper.findAllComponents(OSelect)[0].props("options")).toHaveLength(1000);
     const notice =
-      "Discovery is limited to 1000 services. Previously selected services stay available.";
+      "Discovery is limited to 1000 services per query. Previously selected services stay available.";
     expect(wrapper.text()).not.toContain(notice);
-    list.mockResolvedValue(Array.from({ length: 1000 }, (_, i) => `svc-${i}`));
+    list.mockResolvedValue({
+      names: Array.from({ length: 1000 }, (_, i) => `svc-${i}`),
+      limited: true,
+    });
     await days(7);
     const options = wrapper.findAllComponents(OSelect)[0].props("options");
     expect(options).toHaveLength(1001);
     expect(options).toContainEqual({ label: "billing", value: "billing" });
     expect(wrapper.text()).toContain(notice);
+    list.mockResolvedValue({
+      names: Array.from({ length: 1200 }, (_, i) => `svc-${i}`),
+      limited: false,
+    });
+    await days("weekday");
+    expect(wrapper.findAllComponents(OSelect)[0].props("options")).toHaveLength(1201);
+    expect(wrapper.text()).not.toContain(notice);
   });
 
   it("cancels a queued comparison on an organization change and does not retain previous choices", async () => {
@@ -252,7 +373,7 @@ describe("Performance Regression", () => {
     input.value = "bill";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await flushPromises();
-    list.mockResolvedValue(["payments"]);
+    list.mockResolvedValue({ names: ["payments"], limited: false });
     store.state.selectedOrganization.identifier = "other";
     await vi.advanceTimersByTimeAsync(500);
     expect(compare).not.toHaveBeenCalled();
@@ -275,19 +396,151 @@ describe("Performance Regression", () => {
     expect(wrapper.findComponent(OTable).exists()).toBe(false);
   });
 
-  it("only lists services initially and shows the two calendar ranges and timezone", async () => {
-    const { wrapper } = await open();
+  it("defaults to today vs the same day last week, and can switch to yesterday and back", async () => {
+    const { wrapper, days } = await open();
     expect(wrapper.findAllComponents(OSelect)).toHaveLength(2);
-    expect(wrapper.findAllComponents(OSelect)[1].props("modelValue")).toBe(1);
+    const periods = wrapper.findAllComponents(OSelect)[1];
+    expect(periods.props("modelValue")).toBe("weekday");
+    expect(periods.props("options")).toEqual([
+      { label: "Today vs same day last week", value: "weekday" },
+      { label: "1 day", value: 1 },
+      { label: "3 days", value: 3 },
+      { label: "7 days", value: 7 },
+    ]);
     expect(compare).not.toHaveBeenCalled();
     expect(list).toHaveBeenCalledWith(
       "acme",
       "default",
-      expect.objectContaining({ splitUs: Date.UTC(2026, 11, 16) * 1000, endUs: now * 1000 }),
+      expect.objectContaining({
+        startUs: Date.UTC(2026, 11, 9) * 1000,
+        previousEndUs: Date.UTC(2026, 11, 10) * 1000,
+        splitUs: Date.UTC(2026, 11, 16) * 1000,
+        endUs: now * 1000,
+      }),
     );
-    const range = wrapper.get('[data-test="performance-regression-ranges"]').text();
-    for (const part of ["Dec 15", "Dec 16", "13:35", "UTC", "Today"]) expect(range).toContain(part);
+    const range = () => wrapper.get('[data-test="performance-regression-ranges"]').text();
+    for (const part of ["Dec 9, 2026", "Dec 16", "13:35", "UTC", "Today"])
+      expect(range()).toContain(part);
+    expect(range()).not.toContain("Dec 15");
+    await days(1);
+    expect(range()).toContain("Dec 15, 2026");
+    await days("weekday");
+    expect(range()).toContain("Dec 9, 2026");
     expect(wrapper.get('[data-test="performance-regression-prompt"]').exists()).toBe(true);
+  });
+
+  it("reports a missing weekday baseline without changing dates or hiding current rows", async () => {
+    compare.mockResolvedValue({ ...result, rows: [result.rows[1]] });
+    const { wrapper, service, days } = await open();
+    await service();
+    const notice = () => wrapper.find('[data-test="performance-regression-no-baseline"]');
+    expect(notice().text()).toContain("1 day");
+    expect(wrapper.text()).toContain("GET /new");
+    expect(wrapper.get('[data-test="performance-regression-change"]').text()).toBe("—");
+    expect(compare).toHaveBeenCalledTimes(1);
+    await days(1);
+    expect(notice().exists()).toBe(false);
+    compare.mockResolvedValue(result);
+    await vi.advanceTimersByTimeAsync(1000);
+    await days("weekday");
+    expect(notice().exists()).toBe(false);
+  });
+
+  it("reuses service discovery across batches and clear while advancing the comparison cutoff", async () => {
+    const { wrapper, service, choose, days, store } = await open();
+    const key = regressionSchemaKey("acme", "default");
+    queryClient.setQueryData(key, {});
+    await service();
+    await choose(["shop", "billing"]);
+    expect(wrapper.findAllComponents(OSelect)[0].props("options")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(300);
+    await choose([]);
+    await service("billing");
+    expect(compare).toHaveBeenCalledTimes(3);
+    expect(compare.mock.calls.map((call) => call[3].endUs)).toEqual(
+      [300, 600, 900].map((offset) => (now + offset) * 1000),
+    );
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    wrapper.getComponent(ORefreshButton).vm.$emit("click");
+    await flushPromises();
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(compare).toHaveBeenCalledTimes(4);
+    await days(1);
+    store.state.timezone = "America/New_York";
+    await flushPromises();
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(list.mock.calls.at(-1)?.[2]).toEqual(compare.mock.calls.at(-1)?.[3]);
+  });
+
+  it("keeps all service choices usable while refreshing the same period and replaces them on success", async () => {
+    const { wrapper, service } = await open();
+    const [picker] = wrapper.findAllComponents(OSelect);
+    const options = picker.props("options");
+    let finish!: (value: { names: string[]; limited: boolean }) => void;
+    list.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    vi.setSystemTime(now + 60000);
+    wrapper.getComponent(ORefreshButton).vm.$emit("click");
+    await flushPromises();
+    expect(picker.props("loading")).toBe(true);
+    expect(picker.props("disabled")).toBe(false);
+    expect(picker.props("options")).toEqual(options);
+    await service("billing");
+    expect(compare).toHaveBeenCalledExactlyOnceWith(
+      "acme",
+      "default",
+      ["billing"],
+      expect.anything(),
+    );
+    expect(picker.props("options")).toEqual(options);
+    expect(list).toHaveBeenCalledTimes(2);
+    finish({ names: ["payments"], limited: false });
+    await flushPromises();
+    expect(picker.props("options")).toEqual([
+      { label: "payments", value: "payments" },
+      { label: "billing", value: "billing" },
+    ]);
+  });
+
+  it.each(["org", "stream", "period", "timezone", "midnight"])(
+    "clears retained refresh choices on a %s change",
+    async (change) => {
+      const { wrapper, store, days } = await open();
+      list.mockReturnValue(new Promise(() => {}));
+      const refresh = () => wrapper.getComponent(ORefreshButton).vm.$emit("click");
+      vi.setSystemTime(now + 60000);
+      refresh();
+      await flushPromises();
+      expect(wrapper.findAllComponents(OSelect)[0].props("options")).toHaveLength(2);
+      if (change === "org") store.state.selectedOrganization.identifier = "other";
+      if (change === "stream") stream.value = "production";
+      if (change === "period") await days(1);
+      if (change === "timezone") store.state.timezone = "America/New_York";
+      if (change === "midnight") {
+        vi.setSystemTime(Date.UTC(2026, 11, 17, 1));
+        refresh();
+      }
+      await flushPromises();
+      expect(wrapper.findAllComponents(OSelect)[0].props("options")).toEqual([]);
+    },
+  );
+
+  it("shows a successful selected comparison even if service discovery is slow or fails", async () => {
+    const { wrapper, service, days } = await open();
+    await service();
+    list.mockReturnValueOnce(new Promise(() => {}));
+    await days(1);
+    expect(wrapper.text()).toContain("GET /slower");
+    expect(wrapper.getComponent(ORefreshButton).props("lastRunAt")).toBe(now + 300);
+    list.mockRejectedValueOnce(new Error("offline"));
+    await days(3);
+    expect(wrapper.text()).toContain("Could not load services");
+    expect(wrapper.text()).toContain("GET /slower");
   });
 
   it("waits for delayed stream selection before discovering only the resolved stream", async () => {
@@ -372,6 +625,7 @@ describe("Performance Regression", () => {
     expect(wrapper.get('[data-test="performance-regression-ranges"]').text()).toContain("00:01");
     vi.setSystemTime(midnight + 1800000);
     await service("billing");
+    expect(list).toHaveBeenCalledTimes(2);
     expect(compare).toHaveBeenLastCalledWith(
       "acme",
       "default",
@@ -500,7 +754,7 @@ describe("Performance Regression", () => {
   it("updates periods and refreshes both reads from a single clock", async () => {
     const { wrapper, service, days, store } = await open();
     await service();
-    for (const day of [3, 7]) {
+    for (const day of [1, 3, 7] as const) {
       await days(day);
       expect(compare.mock.calls.at(-1)?.[3]).toMatchObject({
         startUs: Date.UTC(2026, 11, 17 - day * 2) * 1000,
@@ -548,6 +802,7 @@ describe("Performance Regression", () => {
     await service();
     expect(wrapper.find('[data-test="performance-regression-' + state + '"]').exists()).toBe(true);
     expect(wrapper.findComponent(OTable).exists()).toBe(false);
+    expect(wrapper.find('[data-test="performance-regression-no-baseline"]').exists()).toBe(false);
   });
 
   it("retries discovery and comparison failures even when the clock did not advance", async () => {
@@ -566,7 +821,7 @@ describe("Performance Regression", () => {
   });
 
   it("distinguishes no services and invalid timezone from a successful empty comparison", async () => {
-    list.mockResolvedValue([]);
+    list.mockResolvedValue({ names: [], limited: false });
     const { wrapper, store } = await open();
     expect(wrapper.find('[data-test="performance-regression-no-services"]').exists()).toBe(true);
     store.state.timezone = "invalid/zone";

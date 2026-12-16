@@ -13,7 +13,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-import { queryOptions } from "@tanstack/vue-query";
+import { queryOptions, type QueryOptions, type QueryFunctionContext } from "@tanstack/vue-query";
 import { z } from "zod";
 import { MEDIUM_STALE_TIME } from "@/composables/query/cachePolicy";
 import { orgKey } from "@/composables/query/keys";
@@ -32,14 +32,16 @@ import { resolveBrowserTimezone } from "@/utils/timezone";
 import searchService from "./search";
 import { isIncompleteSearch } from "./search.queries";
 import streamService from "./stream";
+import { streamKeys } from "./stream.querykeys";
 import { endpointSchemaQuery } from "./traces_endpoints.queries";
 
 export const REGRESSION_SERVICE_LIMIT = 1000;
 
-export type RegressionDays = 1 | 3 | 7;
+export type RegressionDays = "weekday" | 1 | 3 | 7;
 
 export interface RegressionWindows {
   startUs: number;
+  previousEndUs: number;
   splitUs: number;
   endUs: number;
   timezone: string;
@@ -83,13 +85,16 @@ export function regressionWindows(
       : resolveBrowserTimezone(zone);
   const endUs = nowMs * 1000;
   if (!Number.isSafeInteger(endUs) || safeTimezone(timezone) !== timezone) return null;
-  const midnight = (offset: number) =>
-    resolveCalendarPeriod(buildCalendarToken("day", offset), timezone, nowMs)?.startTime;
-  const splitUs = midnight(1 - days);
-  const startUs = midnight(1 - 2 * days);
-  if (startUs === undefined || splitUs === undefined || startUs >= splitUs || splitUs > endUs)
-    return null;
-  return { startUs, splitUs, endUs, timezone };
+  const day = (offset: number) =>
+    resolveCalendarPeriod(buildCalendarToken("day", offset), timezone, nowMs);
+  const current = day(days === "weekday" ? 0 : 1 - days);
+  const previous = day(days === "weekday" ? -7 : 1 - 2 * days);
+  if (!current || !previous) return null;
+  const startUs = previous.startTime;
+  const splitUs = current.startTime;
+  const previousEndUs = days === "weekday" ? previous.endTime : splitUs;
+  if (startUs >= previousEndUs || previousEndUs > splitUs || splitUs > endUs) return null;
+  return { startUs, previousEndUs, splitUs, endUs, timezone };
 }
 
 const serviceValues = z.array(
@@ -99,35 +104,60 @@ const serviceValues = z.array(
   }),
 );
 
+class InvalidServiceList extends Error {}
+
+async function serviceNames(org: string, stream: string, startUs: number, endUs: number) {
+  if (startUs === endUs) return [];
+  const { data } = await streamService.tracesFieldValues({
+    org_identifier: org,
+    stream_name: encodeURIComponent(stream),
+    type: "traces",
+    fields: ["service_name"],
+    size: REGRESSION_SERVICE_LIMIT,
+    start_time: startUs,
+    end_time: endUs,
+  });
+  const parsed = serviceValues.safeParse(data?.hits);
+  if (!parsed.success || isIncompleteSearch(data, startUs, endUs)) {
+    throw new InvalidServiceList("Incomplete service list");
+  }
+  return parsed.data.flatMap(({ values }) => values.map(({ zo_sql_key }) => zo_sql_key));
+}
+
 export const regressionServicesQuery = (
   org: string,
   stream: string,
   windows: RegressionWindows | null,
-) =>
-  queryOptions({
+) => {
+  let retry: QueryOptions["retry"];
+  return queryOptions({
     queryKey: orgKey(org, "performanceRegression", "services", stream, windows),
     enabled: !!org && !!stream && !!windows,
     staleTime: MEDIUM_STALE_TIME,
-    queryFn: async (): Promise<string[]> => {
-      if (!org || !stream || !windows) return [];
-      const { startUs, endUs } = windows;
-      const { data } = await streamService.tracesFieldValues({
-        org_identifier: org,
-        stream_name: encodeURIComponent(stream),
-        type: "traces",
-        fields: ["service_name"],
-        size: REGRESSION_SERVICE_LIMIT,
-        start_time: startUs,
-        end_time: endUs,
-      });
-      if (isIncompleteSearch(data, startUs, endUs)) throw new Error("Incomplete service list");
-      const services = serviceValues
-        .parse(data?.hits)
-        .flatMap(({ values }) => values.map(({ zo_sql_key }) => zo_sql_key))
-        .filter((name) => name.trim());
-      return [...new Set(services)].sort((a, b) => a.localeCompare(b));
+    retry: (count, error) => {
+      if (error instanceof InvalidServiceList) return false;
+      if (typeof retry === "function") return retry(count, error);
+      return retry === true || (typeof retry === "number" && count < retry);
+    },
+    queryFn: async ({ client }) => {
+      if (!org || !stream || !windows) return { names: [], limited: false };
+      retry = client.getDefaultOptions().queries?.retry;
+      const { startUs, previousEndUs, splitUs, endUs } = windows;
+      const lists =
+        previousEndUs === splitUs
+          ? [await serviceNames(org, stream, startUs, endUs)]
+          : await Promise.all([
+              serviceNames(org, stream, startUs, previousEndUs),
+              serviceNames(org, stream, splitUs, endUs),
+            ]);
+      const names = new Set(lists.flat().filter((name) => name.trim()));
+      return {
+        names: [...names].sort((a, b) => a.localeCompare(b)),
+        limited: lists.some((list) => list.length >= REGRESSION_SERVICE_LIMIT),
+      };
     },
   });
+};
 
 const aggregate = z
   .object({
@@ -231,6 +261,31 @@ function comparePeriods(
   );
 }
 
+export const regressionSchemaKey = (org: string, stream: string) =>
+  streamKeys.schema(org, "traces", stream);
+
+export async function regressionFields(
+  client: QueryFunctionContext["client"],
+  org: string,
+  stream: string,
+) {
+  const { select } = endpointSchemaQuery(org, stream);
+  const payload = await client.fetchQuery({
+    queryKey: regressionSchemaKey(org, stream),
+    staleTime: MEDIUM_STALE_TIME,
+    retry: false,
+    queryFn: async ({ signal: schemaSignal }) => {
+      const { data } = await streamService.schema(org, encodeURIComponent(stream), "traces", {
+        signal: schemaSignal,
+      });
+      // Other consumers of this key expect the original schema payload.
+      select(data);
+      return data;
+    },
+  });
+  return select(payload);
+}
+
 export const regressionQuery = (
   org: string,
   stream: string,
@@ -245,19 +300,16 @@ export const regressionQuery = (
     enabled,
     retry: false,
     staleTime: MEDIUM_STALE_TIME,
-    queryFn: async ({ signal }): Promise<RegressionResult> => {
+    queryFn: async ({ client, signal }): Promise<RegressionResult> => {
       if (!enabled || !windows) return { rows: [], unsupported: false, truncated: false };
-      const { data } = await streamService.schema(org, encodeURIComponent(stream), "traces", {
-        signal,
-      });
+      const fields = await regressionFields(client, org, stream);
       signal.throwIfAborted();
-      const fields = endpointSchemaQuery(org, stream).select(data);
       const sql = regressionSql(stream, services, fields);
       if (!sql) return { rows: [], unsupported: true, truncated: false };
-      const { startUs, splitUs, endUs } = windows;
+      const { startUs, previousEndUs, splitUs, endUs } = windows;
       const [current, previous] = await Promise.all([
         periodMetrics(org, sql, selected, splitUs, endUs, signal),
-        periodMetrics(org, sql, selected, startUs, splitUs, signal),
+        periodMetrics(org, sql, selected, startUs, previousEndUs, signal),
       ]);
       if (!current || !previous) return { rows: [], unsupported: false, truncated: true };
       return { rows: comparePeriods(current, previous), unsupported: false, truncated: false };
