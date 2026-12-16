@@ -104,7 +104,7 @@ function dependencySql(stream: string, row: RegressionRow, fields: ReadonlySet<s
   const endpoint = fields.has("datadog_resource")
     ? "coalesce(datadog_resource, operation_name)"
     : "operation_name";
-  const partition = "OVER (PARTITION BY service_name, trace_id)";
+  const partition = "OVER (PARTITION BY trace_id)";
   const server = `span_kind = '${SERVER_SPAN_KIND}'`;
   // A self-join can silently lose qualifying servers to the backend's join match limit.
   const spans =

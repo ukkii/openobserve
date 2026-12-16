@@ -80,14 +80,14 @@ describe("dependency queries", () => {
       expect(size).toBe(101);
       expect(sql.match(/FROM "tr""aces"/g)).toHaveLength(1);
       expect(sql).not.toMatch(/\bJOIN\b/i);
-      expect(sql).toContain("service_name = 'a''pp'");
+      expect(sql).toContain(`FROM "tr""aces" WHERE service_name = 'a''pp' AND`);
       expect(sql).toContain("trim(trace_id) <> ''");
       expect(sql).toContain("span_kind IN ('2', '3')");
       expect(sql).toContain(
-        "count(CASE WHEN span_kind = '2' THEN 1 END) OVER (PARTITION BY service_name, trace_id) AS server_count",
+        "count(CASE WHEN span_kind = '2' THEN 1 END) OVER (PARTITION BY trace_id) AS server_count",
       );
       expect(sql).toContain(
-        "max(CASE WHEN span_kind = '2' AND coalesce(datadog_resource, operation_name) = 'GET /it''s' THEN duration END) OVER (PARTITION BY service_name, trace_id)",
+        "max(CASE WHEN span_kind = '2' AND coalesce(datadog_resource, operation_name) = 'GET /it''s' THEN duration END) OVER (PARTITION BY trace_id)",
       );
       expect(sql).toContain(
         "WHERE c.span_kind = '3' AND c.server_count = 1 AND c.server_duration IS NOT NULL",
