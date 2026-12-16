@@ -5744,7 +5744,8 @@ mod tests {
         );
     }
 
-    /// A static `/api/<segment>/` route wins over `/api/{org_id}/...`, so every such segment must be a reserved org id.
+    /// A static `/api/<segment>/` route wins over `/api/{org_id}/...`, so every such segment must
+    /// be a reserved org id.
     #[test]
     fn static_api_prefixes_are_reserved_org_ids() {
         let src = include_str!("mod.rs");

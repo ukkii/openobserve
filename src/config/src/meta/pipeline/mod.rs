@@ -1645,7 +1645,6 @@ mod tests {
                             operator: crate::meta::alerts::Operator::EqualTo,
                             value: json::json!("error"),
                             ignore_case: false,
-                            case_insensitive: None,
                         },
                     ),
                 }),

@@ -795,11 +795,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_result_array_outputs_do_not_panic_and_spare_other_pipelines() {
-        use config::meta::pipeline::{
-            Pipeline, PipelineKind,
-            components::{Edge, FunctionParams, Node, NodeData, PipelineSource},
+        use config::meta::{
+            pipeline::{
+                Pipeline, PipelineKind,
+                components::{Edge, FunctionParams, Node, NodeData, PipelineSource},
+            },
+            stream::StreamParams,
         };
-        use config::meta::stream::StreamParams;
 
         let org = "ra_side_org";
         let function = "ra_identity";
@@ -850,7 +852,10 @@ mod tests {
         );
         let copy = chain(
             "copy_pl",
-            vec![node("src", stream("ra_src")), node("dst", stream("ra_copy"))],
+            vec![
+                node("src", stream("ra_src")),
+                node("dst", stream("ra_copy")),
+            ],
         );
         let mut compiled = Vec::new();
         for pipeline in [&result_array, &copy] {
@@ -867,7 +872,9 @@ mod tests {
         ]);
         let (outputs, _) =
             run_pipelines(org, &pipelines, inputs, &HashMap::new(), &mut partitions).await;
-        let copied = outputs.get("ra_copy").expect("the plain copy keeps its record");
+        let copied = outputs
+            .get("ra_copy")
+            .expect("the plain copy keeps its record");
         assert_eq!(copied.len(), 1);
         assert_eq!(copied[0].1, 7);
     }

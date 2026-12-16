@@ -1074,7 +1074,6 @@ mod tests {
         for (condition, expected) in cases {
             let index_condition = IndexCondition {
                 conditions: vec![condition],
-                ..Default::default()
             };
             assert_eq!(
                 index_condition.can_remove_filter(),

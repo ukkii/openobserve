@@ -65,7 +65,8 @@ use crate::{
 };
 
 const MASKED_TOKEN: &str = "NOT_AVAILABLE";
-/// Org ids that auto-provisioning refuses: a static `/api/<segment>/` route wins over `/api/{org_id}/...`.
+/// Org ids that auto-provisioning refuses: a static `/api/<segment>/` route wins over
+/// `/api/{org_id}/...`.
 pub const RESERVED_ORG_IDS: [&str; 8] = [
     "v1",
     "v2",
