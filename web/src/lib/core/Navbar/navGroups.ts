@@ -340,6 +340,17 @@ export const NAV_GROUPS: NavGroupDef[] = [
     ],
   },
   {
+    key: "curatorBalance",
+    titleKey: "menu.curatorBalance",
+    icon: "compare-arrows",
+    parentLink: "/infra/curator-balance",
+    absorbs: [],
+    standalone: true,
+    // Anchored to Infra, which emits its own followers before Data takes the Reliability slot after it.
+    placeAfter: "infra",
+    children: [{ titleKey: "menu.curatorBalance", icon: "compare-arrows", name: "curatorBalance" }],
+  },
+  {
     key: "data",
     titleKey: "menu.data",
     icon: "database",

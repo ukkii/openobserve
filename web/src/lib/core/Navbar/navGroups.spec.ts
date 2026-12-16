@@ -37,8 +37,11 @@ const ossGates = (gate: string) => gate !== "oncall" && gate !== "alertCalibrati
  * own placement is asserted directly in its dedicated tests.
  */
 function keysWithoutInfra(entries: RailEntry[]): string[] {
-  return keysOf(entries).filter((k) => k !== "linkGroup:infra");
+  return keysOf(entries).filter((k) => k !== "linkGroup:infra" && k !== "linkGroup:curatorBalance");
 }
+
+// Standalone groups absorb nothing, so they appear on every rail.
+const STANDALONE = new Set(["infra", "curatorBalance"]);
 
 // Data now renders as a link+subnav group (clicking navigates to /streams).
 const dataGroup = (entries: RailEntry[]) =>
@@ -83,6 +86,7 @@ describe("groupNavLinks", () => {
       "link:dashboards",
       "linkGroup:reliability",
       "linkGroup:infra",
+      "linkGroup:curatorBalance",
       "link:iam",
       "link:settings",
     ]);
@@ -513,7 +517,7 @@ describe("groupNavLinks", () => {
     expect(keysWithoutInfra(entries)).toEqual(["link:home", "link:rum", "link:dashboards"]);
     // No COLLAPSING group formed. Infra is excluded: it is standalone, so its
     // presence says nothing about whether Experience collapsed.
-    expect(entries.some((e) => e.type === "linkGroup" && e.item.name !== "infra")).toBe(false);
+    expect(entries.some((e) => e.type === "linkGroup" && !STANDALONE.has(e.item.name))).toBe(false);
   });
 
   it("only includes Data children whose required top-level item is present", () => {
@@ -533,7 +537,7 @@ describe("groupNavLinks", () => {
     expect(dataGroup(entries)).toBeUndefined();
     // Infra is the only group left standing — it is standalone, so it does not
     // depend on any data item being present.
-    expect(entries.every((e) => e.type === "link" || e.item.name === "infra")).toBe(true);
+    expect(entries.every((e) => e.type === "link" || STANDALONE.has(e.item.name))).toBe(true);
   });
 
   it("renders AI / IAM / Management as plain links (no submenu)", () => {
@@ -551,7 +555,7 @@ describe("groupNavLinks", () => {
     ]);
     // None of THEM carry a hover submenu anymore (Infra is a group by design,
     // and is not one of the items under test here).
-    expect(entries.some((e) => e.type === "linkGroup" && e.item.name !== "infra")).toBe(false);
+    expect(entries.some((e) => e.type === "linkGroup" && !STANDALONE.has(e.item.name))).toBe(false);
     // Traces is still the only top-level LINK with a subnav flyout — Infra's
     // flyout comes from NAV_GROUPS, not from a top-level item.
     expect(Object.keys(NAV_SUBNAV)).toEqual(["traces"]);
@@ -605,6 +609,7 @@ describe("groupNavLinks", () => {
       "linkGroup:traces",
       "linkGroup:reliability",
       "linkGroup:infra",
+      "linkGroup:curatorBalance",
       "link:iam",
     ]);
   });
@@ -625,8 +630,18 @@ describe("groupNavLinks", () => {
       "link:home",
       "linkGroup:reliability",
       "linkGroup:infra",
+      "linkGroup:curatorBalance",
       "linkGroup:data",
     ]);
+  });
+
+  it("emits Curator balance as its own tile between Infra and Data", () => {
+    const group = NAV_GROUPS.find((g) => g.key === "curatorBalance");
+    expect(group).toMatchObject({ standalone: true, placeAfter: "infra", absorbs: [] });
+    expect(group?.children.map((c) => c.name)).toEqual(["curatorBalance"]);
+    const keys = keysOf(groupNavLinks([link("home"), link("streams"), link("alertList")]));
+    expect(keys.indexOf("linkGroup:curatorBalance")).toBe(keys.indexOf("linkGroup:infra") + 1);
+    expect(keys.indexOf("linkGroup:data")).toBe(keys.indexOf("linkGroup:curatorBalance") + 1);
   });
 
   it("no longer offers Databases on the Traces flyout", () => {
@@ -675,7 +690,12 @@ describe("groupNavLinks", () => {
     // Monitoring does not depend on Reliability.
     const entries = groupNavLinks([link("home"), link("logs")]);
     expect(infraGroup(entries)).toBeTruthy();
-    expect(keysOf(entries)).toEqual(["link:home", "link:logs", "linkGroup:infra"]);
+    expect(keysOf(entries)).toEqual([
+      "link:home",
+      "link:logs",
+      "linkGroup:infra",
+      "linkGroup:curatorBalance",
+    ]);
   });
 
   it("keeps Database Monitoring's gate and every activeOnRoutes entry intact after the move", () => {

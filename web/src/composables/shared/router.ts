@@ -630,6 +630,13 @@ const useRoutes = () => {
       beforeEnter: routeGuard,
     },
     {
+      path: "infra/curator-balance",
+      name: "curatorBalance",
+      component: () => import("@/views/Infrastructure/curatorBalance/CuratorBalancePage.vue"),
+      meta: { titleKey: "menu.curatorBalance" },
+      beforeEnter: routeGuard,
+    },
+    {
       // Not in the nav; the previous curated Kubernetes page stays reachable by URL only.
       path: "infra/kubernetes-2",
       name: "infraKubernetes2",

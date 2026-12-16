@@ -136,3 +136,12 @@
   background-image: radial-gradient(var(--color-border-strong) 0.0625rem, transparent 0.0625rem);
   background-size: 1.125rem 1.125rem;
 }
+
+/* Even-to-skewed legend of the matrix cells. Consumer: views/Infrastructure/curatorBalance/CuratorBalancePage.vue. */
+@utility bg-gradient-balance-scale {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--color-status-positive) 40%, var(--color-surface-base)),
+    color-mix(in oklab, var(--color-status-negative) 40%, var(--color-surface-base))
+  );
+}

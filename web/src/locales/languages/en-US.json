@@ -1939,7 +1939,8 @@
     "trialChoosePlanToast": "Choose a plan on this page to keep using {product}.",
     "trialFlyoutNote": "Your trial has ended. Pages with a lock need a plan.",
     "linkedAccounts": "Linked accounts",
-    "fleet": "Fleet management"
+    "fleet": "Fleet management",
+    "curatorBalance": "Curator balance"
   },
   "profiles": {
     "title": "Profiles",
@@ -29353,5 +29354,31 @@
     "recentRow": "Recent search",
     "deletedQuery": "Deleted {query}",
     "undo": "Undo"
+  },
+  "curatorBalance": {
+    "title": "{service} traffic balance",
+    "subtitle": "{replicas} replica in the StatefulSet, {pods} pods seen in traces | {replicas} replicas in the StatefulSet, {pods} pods seen in traces",
+    "subtitlePods": "{pods} pod seen in traces | {pods} pods seen in traces",
+    "window15m": "15 min",
+    "window1h": "1 h",
+    "window6h": "6 h",
+    "window24h": "24 h",
+    "window3d": "3 days",
+    "matrixTitle": "gRPC calls: client pod × curator pod",
+    "matrixHint": "Each row is one client pod. An even row splits equally across the curator pods; colour shows how far a cell strays from that.",
+    "matrixProgress": "Counting the matrix: {done} of {total} hours",
+    "perPodTotal": "Per curator pod",
+    "scaleEven": "Even share",
+    "scaleSkewed": "Skewed either way",
+    "sharesTitle": "Pod shares per minute",
+    "sharesHint": "Each column is 100% of the requests in one minute.",
+    "sharesHintFolded": "Each column is 100% of the requests in {minutes} minutes.",
+    "stripSummary": "Starved minutes: {starved} of {minutes} · busiest pod's mean share {top}",
+    "starved": "Starved minute",
+    "starvedMinutes": "{count} starved minute | {count} starved minutes",
+    "starvedLegend": "Starved minute: one pod got under a tenth of the busiest",
+    "evenLegend": "Dashed lines mark an even split",
+    "noTraffic": "No curator traffic in this window",
+    "loadFailed": "Couldn't load the curator traffic"
   }
 }
