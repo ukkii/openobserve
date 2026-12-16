@@ -14,6 +14,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
+import type { TraceSearchMode } from "@/ts/interfaces/traces/trace.types";
 import { mount, VueWrapper, flushPromises } from "@vue/test-utils";
 import { ref, computed, reactive } from "vue";
 import store from "@/test/unit/helpers/store";
@@ -167,7 +168,7 @@ const makeSearchObj = () =>
       showDetailTab: false,
       showTraceDetails: false,
       sqlMode: false,
-      searchMode: "traces" as "traces" | "spans" | "service-graph" | "services-catalog",
+      searchMode: "traces" as TraceSearchMode,
       queryEditorPlaceholderFlag: true,
       metricsRangeFilters: new Map<string, { panelTitle: string; start: number; end: number }>(),
       resultGrid: {
@@ -588,6 +589,24 @@ describe("SearchBar", () => {
 
   // -------------------------------------------------------------------------
   describe("searchMode conditional rendering", () => {
+    it("selects Performance Regression without search controls or a global date picker", async () => {
+      wrapper = mountSearchBar();
+      await flushPromises();
+      const selector = '[data-test="traces-search-mode-performance-regression-btn"]';
+      await wrapper.get(selector).trigger("click");
+      expect(wrapper.emitted("update:searchMode")).toEqual([["performance-regression"]]);
+
+      searchObjInstance.meta.searchMode = "performance-regression";
+      await flushPromises();
+      expect(wrapper.get(selector).classes()).toContain("selected");
+      expect(wrapper.get(selector).text()).toContain("traces.performanceRegression.tabLabel");
+      expect(wrapper.find('[data-test="logs-search-bar-date-time-dropdown"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="services-catalog-date-time-picker"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="service-graph-date-time-picker"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="logs-search-bar-refresh-btn"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="traces-search-bar-more-menu-btn"]').exists()).toBe(false);
+    });
+
     it("should show search controls when searchMode is 'traces'", async () => {
       searchObjInstance.meta.searchMode = "traces";
       wrapper = mountSearchBar();
@@ -946,8 +965,8 @@ describe("SearchBar", () => {
     });
 
     it.each([
-      [395, false],
-      [396, true],
+      [431, false],
+      [432, true],
     ])(
       "admits the pinned copy at width %i only when its full width fits: %s",
       async (width, shown) => {
@@ -963,7 +982,7 @@ describe("SearchBar", () => {
     );
 
     it("keeps RED Metrics before Saved Views when only one fits", async () => {
-      useWidth(436);
+      useWidth(472);
       wrapper = mountSearchBar();
       await flushPromises();
       expect(savedViewsGroup().exists()).toBe(true);
@@ -980,7 +999,7 @@ describe("SearchBar", () => {
     it("shrinks the toggle labels for the pinned RED Metrics width", async () => {
       togglePin("savedViews");
       togglePin("histogram");
-      useWidth(766);
+      useWidth(950);
       wrapper = mountSearchBar();
       await flushPromises();
 
@@ -1427,7 +1446,7 @@ describe("SearchBar", () => {
     });
 
     it("drops the button labels first and keeps the view toggle labels", async () => {
-      await mountAt(806);
+      await mountAt(990);
       expect(spansBtn().text()).toContain("traces.spansTab");
       expect(drillDown().text()).not.toContain("traces.drillDown");
       expect(resetBtn().text()).not.toContain("common.reset");
@@ -2674,7 +2693,7 @@ describe("SearchBar", () => {
 
       it("shrinks the toggle labels before the pinned group falls back", async () => {
         widthSpy.mockRestore();
-        widthSpy = mockToolbarWidth(766);
+        widthSpy = mockToolbarWidth(950);
         wrapper = mountSearchBar();
         await flushPromises();
 

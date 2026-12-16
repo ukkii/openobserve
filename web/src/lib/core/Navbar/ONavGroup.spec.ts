@@ -7,7 +7,9 @@ import { createStore } from "vuex";
 import { createI18n } from "vue-i18n";
 import ONavGroup from "./ONavGroup.vue";
 import type { SubnavChild } from "./ONavbar.types";
-import { NAV_GROUPS } from "./navGroups";
+import { NAV_GROUPS, NAV_SUBNAV } from "./navGroups";
+import { saveTracesStream } from "@/utils/streamPersist";
+import { activeTraceStream } from "@/utils/traces/streamSelection";
 import { AIM_IDLE, aim } from "./hoverIntent";
 
 // Breakpoint and paywall are app state; the spec drives both directly.
@@ -934,7 +936,7 @@ describe("ONavGroup", () => {
       });
     }
 
-    async function mountAt(path: string) {
+    async function mountAt(path: string, children = tracesChildren) {
       const router = makeTracesRouter();
       router.push(path);
       await router.isReady();
@@ -943,7 +945,7 @@ describe("ONavGroup", () => {
           groupKey: "traces",
           title: "Traces",
           icon: "account-tree",
-          children: tracesChildren,
+          children,
           parentItem: {
             link: "/traces",
             title: "Traces",
@@ -968,6 +970,57 @@ describe("ONavGroup", () => {
         .filter((el) => el.attributes("aria-current") === "page")
         .map((el) => el.attributes("data-test")!.replace("nav-group-item-traces-", ""));
     }
+
+    it("keeps the active tab's staged stream when another tab saves its selection", async ({
+      onTestFinished,
+    }) => {
+      onTestFinished(() => {
+        localStorage.removeItem("oo_selected_stream_traces_default");
+        activeTraceStream.value = undefined;
+        store.state.selectedOrganization.identifier = "default";
+      });
+      activeTraceStream.value = { org: "default", stream: "test-stream" };
+      saveTracesStream("default", "other-tab");
+      wrapper = await mountAt(
+        "/traces?tab=services-catalog&stream=default&org_identifier=default",
+        NAV_SUBNAV.traces,
+      );
+      const link = () => {
+        const href = wrapper
+          .get('[data-test="nav-group-item-traces-performance-regression"]')
+          .attributes("href");
+        return new URL(href, "https://example.test").searchParams;
+      };
+      expect(link().get("stream")).toBe("test-stream");
+      expect(link().get("org_identifier")).toBe("default");
+      expect(link().get("tab")).toBe("performance-regression");
+
+      activeTraceStream.value = { org: "default", stream: "another-selection" };
+      await flushPromises();
+      expect(link().get("stream")).toBe("another-selection");
+
+      store.state.selectedOrganization.identifier = "other";
+      await flushPromises();
+      expect(link().get("org_identifier")).toBe("other");
+      expect(link().has("stream")).toBe(false);
+    });
+
+    it.each(["problem-endpoints", "performance-regression"])(
+      "keeps the active %s flyout link and stream on OSS",
+      async (tab) => {
+        wrapper = await mountAt(`/traces?tab=${tab}&stream=checkout`, NAV_SUBNAV.traces);
+        expect(activeTabs(wrapper)).toEqual([tab]);
+        for (const target of ["problem-endpoints", "performance-regression"]) {
+          const href = wrapper
+            .get(`[data-test="nav-group-item-traces-${target}"]`)
+            .attributes("href");
+          const query = new URL(href, "https://example.test").searchParams;
+          expect(query.get("stream")).toBe("checkout");
+          expect(query.get("org_identifier")).toBe("default");
+          expect(query.get("tab")).toBe(target);
+        }
+      },
+    );
 
     it("marks Traces on plain /traces", async () => {
       wrapper = await mountAt("/traces");

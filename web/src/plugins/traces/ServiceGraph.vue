@@ -525,7 +525,7 @@ export default defineComponent({
       default: undefined,
     },
   },
-  emits: ["view-traces", "request:stream-change", "jump-to-stream-data"],
+  emits: ["view-traces", "request:stream-change", "streams-loaded", "jump-to-stream-data"],
   setup(props, { emit, expose }) {
     const store = useStore();
     const { isDark } = useTheme();
@@ -1836,19 +1836,22 @@ export default defineComponent({
       return num.toString();
     };
 
-    // Load trace streams using the same method as the Traces search page
-    const loadTraceStreams = async () => {
+    onMounted(async () => {
+      const org = store.state.selectedOrganization.identifier;
       try {
         const res = (await getStreams("traces", false, false)) as {
           list?: { name: string }[];
         };
-        if (res?.list && res.list.length > 0) {
+        if (org !== store.state.selectedOrganization.identifier) return;
+        if (res?.list) {
           availableStreams.value = res.list.map((stream) => stream.name);
+          emit("streams-loaded", org, res.list);
         }
       } catch (e) {
         console.error("Error loading trace streams:", e);
       }
-    };
+      if (org === store.state.selectedOrganization.identifier) loadServiceGraph();
+    });
 
     // Settings handler
     const resetSettings = () => {
@@ -1909,11 +1912,6 @@ export default defineComponent({
         selectedNode.value = null;
       }, 300);
     };
-
-    onMounted(async () => {
-      await loadTraceStreams();
-      loadServiceGraph();
-    });
 
     // Public API for parent pages (e.g. Agent Graph page's header refresh, and
     // the standalone Service Graph page, whose subnav-row stream picker calls

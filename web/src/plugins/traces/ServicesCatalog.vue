@@ -536,7 +536,7 @@ import OTag from "@/lib/core/Badge/OTag.vue";
 import OTabs from "@/lib/navigation/Tabs/OTabs.vue";
 import OTab from "@/lib/navigation/Tabs/OTab.vue";
 import ServicesCatalogNoDataState from "./ServicesCatalogNoDataState.vue";
-import { resolveTraceStream } from "@/utils/traces/streamSelection";
+import { resolveTraceStream, type TraceStreamSelectionItem } from "@/utils/traces/streamSelection";
 import { useStore } from "vuex";
 import { useRouter } from "vue-router";
 import searchService from "@/services/search";
@@ -559,6 +559,7 @@ const router = useRouter();
 const emit = defineEmits<{
   "view-traces": [data: string | Record<string, any>];
   "request:stream-change": [stream: string];
+  "streams-loaded": [org: string, streams: TraceStreamSelectionItem[]];
   "jump-to-stream-data": [fromUs: number, toUs: number];
 }>();
 
@@ -1111,10 +1112,16 @@ function getTimeRange(): { start_time: number; end_time: number } {
 
 // Load trace streams using the same method as the Traces search page
 const loadAvailableStreams = async () => {
+  const org = store.state.selectedOrganization.identifier;
   try {
     const res: any = await getStreams("traces", false, false);
-    const streams = res?.list ?? [];
-    availableStreams.value = streams.map((stream: any) => stream.name);
+    if (org !== store.state.selectedOrganization.identifier) {
+      streamFilter.value = "";
+      return;
+    }
+    const streams: TraceStreamSelectionItem[] = res?.list ?? [];
+    availableStreams.value = streams.map((stream) => stream.name);
+    emit("streams-loaded", org, streams);
     streamFilter.value = resolveTraceStream(streams, [
       searchObj.data.stream.selectedStream.value,
       storedStreamFilter,

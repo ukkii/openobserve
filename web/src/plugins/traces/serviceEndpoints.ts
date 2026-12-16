@@ -83,13 +83,14 @@ export function buildServiceEndpointsSql(
   fields: ReadonlySet<string>,
 ): string | null {
   if (!supportsEndpoints(fields)) return null;
+  const endpoint = endpointName(fields.has("datadog_resource"));
   return (
-    `SELECT ${endpointName(fields.has("datadog_resource"))} AS endpoint, count(*) AS requests, sum(duration) AS total_time, ` +
+    `SELECT ${endpoint} AS endpoint, count(*) AS requests, sum(duration) AS total_time, ` +
     `count(*) FILTER (WHERE ${failedSpanCondition(fields)}) AS errors, ` +
     `approx_percentile_cont(duration, 0.99) AS p99, approx_percentile_cont(duration, 0.95) AS p95, ` +
     `approx_percentile_cont(duration, 0.75) AS p75 ` +
     `FROM "${stream}" WHERE ${serviceFilter} AND span_kind = '${SERVER_SPAN_KIND}' ` +
-    `GROUP BY endpoint ORDER BY total_time DESC`
+    `GROUP BY ${endpoint} ORDER BY total_time DESC`
   );
 }
 
@@ -99,13 +100,14 @@ export function buildProblemEndpointsSql(
   slowUs: number,
 ): string | null {
   if (!supportsEndpoints(fields)) return null;
+  const endpoint = endpointName(fields.has("datadog_resource"));
   const failed = `count(*) FILTER (WHERE ${failedSpanCondition(fields)})`;
   const p95 = "approx_percentile_cont(duration, 0.95)";
   return (
-    `SELECT service_name AS service, ${endpointName(fields.has("datadog_resource"))} AS endpoint, count(*) AS requests, ` +
+    `SELECT service_name AS service, ${endpoint} AS endpoint, count(*) AS requests, ` +
     `${failed} AS errors, ${p95} AS p95 ` +
     `FROM "${stream}" WHERE span_kind = '${SERVER_SPAN_KIND}' ` +
-    `GROUP BY service_name, endpoint HAVING ${failed} > 0 OR ${p95} >= ${Math.round(slowUs)} ` +
+    `GROUP BY service_name, ${endpoint} HAVING ${failed} > 0 OR ${p95} >= ${Math.round(slowUs)} ` +
     `ORDER BY errors DESC, p95 DESC`
   );
 }

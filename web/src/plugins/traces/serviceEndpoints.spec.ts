@@ -27,6 +27,22 @@ import {
 const required = ["span_kind", "operation_name", "service_name", "duration", "span_status"];
 const filter = "service_name = 'ht-mixer'";
 
+it.each([
+  { extra: [], expression: "operation_name" },
+  { extra: ["datadog_resource"], expression: "coalesce(datadog_resource, operation_name)" },
+])(
+  "groups by $expression when an endpoint attribute shadows the alias",
+  ({ extra, expression }) => {
+    const fields = new Set([...required, "endpoint", ...extra]);
+    expect(buildServiceEndpointsSql("default", filter, fields)).toContain(
+      `GROUP BY ${expression} ORDER BY`,
+    );
+    expect(buildProblemEndpointsSql("default", fields, 1_000_000)).toContain(
+      `GROUP BY service_name, ${expression} HAVING`,
+    );
+  },
+);
+
 describe("buildServiceEndpointsSql", () => {
   it("keeps only server spans of the service", () => {
     const sql = buildServiceEndpointsSql("default", filter, new Set(required))!;
@@ -81,7 +97,9 @@ describe("buildProblemEndpointsSql", () => {
 
   it("groups server spans of every service by service and endpoint", () => {
     const sql = buildProblemEndpointsSql("default", fields, 1_000_000)!;
-    expect(sql).toContain(`FROM "default" WHERE span_kind = '2' GROUP BY service_name, endpoint`);
+    expect(sql).toContain(
+      `FROM "default" WHERE span_kind = '2' GROUP BY service_name, operation_name`,
+    );
     expect(sql).toContain("service_name AS service");
   });
 

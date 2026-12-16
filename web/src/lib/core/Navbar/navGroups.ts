@@ -442,18 +442,7 @@ export const NAV_GROUPS: NavGroupDef[] = [
   },
 ];
 
-/**
- * Top-level links that ALSO reveal their own in-page section nav on hover,
- * keyed by the top-level item's `name`.
- *
- * AI / IAM / Management are intentionally plain links (no rail submenu) — their
- * in-page SectionRail is the place to switch sections. Re-add an entry here
- * (mirroring the page's SectionRail) to restore a hover flyout.
- *
- * Traces: every flyout child targets the Traces page's existing `?tab=` views,
- * keeping one URL and one shared query/stream/time context for all four modes.
- * Service Graph carries the same enterprise gate as its in-page tab.
- */
+// Query tabs share the parent route so switching views retains the current stream.
 export const NAV_SUBNAV: Record<string, SubnavChild[]> = {
   traces: [
     {
@@ -481,6 +470,18 @@ export const NAV_SUBNAV: Record<string, SubnavChild[]> = {
       icon: "menu-book",
       name: "traces",
       tab: "services-catalog",
+    },
+    {
+      titleKey: "traces.problemEndpoints.tabLabel",
+      icon: "warning",
+      name: "traces",
+      tab: "problem-endpoints",
+    },
+    {
+      titleKey: "traces.performanceRegression.tabLabel",
+      icon: "trending-up",
+      name: "traces",
+      tab: "performance-regression",
     },
     // Databases is NOT here — it moved to the Infra group (see NAV_GROUPS).
     // It sat on this flyout while Database Monitoring was read as a view over

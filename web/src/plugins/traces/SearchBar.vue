@@ -27,7 +27,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         <div
           class="flex min-w-0 flex-initial flex-row items-center gap-1.5 overflow-hidden max-lg:flex-wrap max-lg:gap-y-1 max-lg:overflow-visible"
         >
-          <!-- Unified View Toggle: Service Graph / Traces / Spans -->
           <OToggleGroup
             :model-value="searchObj.meta.searchMode"
             @update:model-value="onSearchModeChange"
@@ -84,6 +83,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             >
               <template #icon-left><OIcon name="warning" size="sm" class="shrink-0" /></template>
               <span v-if="!toolbarToggleIconOnly">{{ t("traces.problemEndpoints.tabLabel") }}</span>
+            </OToggleGroupItem>
+            <OToggleGroupItem
+              data-test="traces-search-mode-performance-regression-btn"
+              value="performance-regression"
+              size="sm"
+              :aria-label="t('traces.performanceRegression.tabLabel')"
+              :tooltip="
+                toolbarToggleIconOnly ? t('traces.performanceRegression.tabLabel') : undefined
+              "
+            >
+              <template #icon-left
+                ><OIcon name="trending-up" size="sm" class="shrink-0"
+              /></template>
+              <span v-if="!toolbarToggleIconOnly">{{
+                t("traces.performanceRegression.tabLabel")
+              }}</span>
             </OToggleGroupItem>
           </OToggleGroup>
 
@@ -180,6 +195,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         </div>
 
         <ODropdown
+          v-if="searchObj.meta.searchMode !== 'performance-regression'"
           :open="moreMenuOpen"
           side="bottom"
           align="start"
@@ -867,6 +883,7 @@ export default defineComponent({
 
     onActivated(async () => {
       await nextTick();
+      if (!dateTimeRef.value) return;
       if (searchObj.data.datetime.type === "relative") {
         dateTimeRef.value.setRelativeTime(searchObj.data.datetime.relativeTimePeriod);
 

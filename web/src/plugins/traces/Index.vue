@@ -92,6 +92,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                 ref="serviceGraphRef"
                 class="h-full"
                 @view-traces="handleServiceGraphViewTraces"
+                @streams-loaded="onChildStreamsLoaded"
                 @request:stream-change="onChildStreamChangeRequest"
                 @jump-to-stream-data="onJumpToPanelStreamData"
               />
@@ -103,6 +104,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                 ref="servicesCatalogRef"
                 class="h-full"
                 @view-traces="handleServicesCatalogViewTraces"
+                @streams-loaded="onChildStreamsLoaded"
                 @request:stream-change="onChildStreamChangeRequest"
                 @jump-to-stream-data="onJumpToPanelStreamData"
               />
@@ -111,6 +113,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             <div v-if="activeTab === 'problem-endpoints'" class="h-full overflow-hidden">
               <ProblemEndpoints class="h-full" @view-traces="handleServiceGraphViewTraces" />
             </div>
+
+            <PerformanceRegression
+              v-if="activeTab === 'performance-regression'"
+              :stream-load-failed="streamLoadFailed"
+              class="h-full overflow-hidden"
+              @retry-streams="loadPageData"
+            />
 
             <!-- Search Tab Content -->
             <div
@@ -304,6 +313,7 @@ import {
   nextTick,
   defineAsyncComponent,
   watch,
+  watchEffect,
 } from "vue";
 import { useStore } from "vuex";
 import { raw, useI18nTyped } from "@/types/i18n";
@@ -366,7 +376,11 @@ import FirstDataPanel from "@/components/ingestion/FirstDataPanel.vue";
 import type { FirstEventResult } from "@/composables/firstEvent/useFirstEventWatch";
 import TracesNoStreamState from "@/plugins/traces/TracesNoStreamState.vue";
 import { saveTracesStream, restoreTracesStream } from "@/utils/streamPersist";
-import { resolveTraceStream } from "@/utils/traces/streamSelection";
+import {
+  activeTraceStream,
+  resolveTraceStream,
+  type TraceStreamSelectionItem,
+} from "@/utils/traces/streamSelection";
 import { useCorrelationFilters } from "@/composables/useCorrelationDefaultSlug";
 import { toast } from "@/lib/feedback/Toast/useToast";
 import { useShortcuts } from "@/lib/vue-shortcut-manager";
@@ -401,6 +415,7 @@ const SearchResult = defineAsyncComponent(() => import("./SearchResult.vue"));
 const ServiceGraph = defineAsyncComponent(() => import("./ServiceGraph.vue"));
 const ServicesCatalog = defineAsyncComponent(() => import("./ServicesCatalog.vue"));
 const ProblemEndpoints = defineAsyncComponent(() => import("./ProblemEndpoints.vue"));
+const PerformanceRegression = defineAsyncComponent(() => import("./PerformanceRegression.vue"));
 
 const supportedTraceSearchMode = (value: unknown): TraceSearchMode =>
   resolveTraceSearchMode(value, config.isEnterprise === "true");
@@ -408,10 +423,8 @@ const supportedTraceSearchMode = (value: unknown): TraceSearchMode =>
 const store = useStore();
 const { record: recordRecent } = useRecentSearches();
 const activeTab = computed(() => {
-  if (searchObj.meta.searchMode === "service-graph") return "service-graph";
-  if (searchObj.meta.searchMode === "services-catalog") return "services-catalog";
-  if (searchObj.meta.searchMode === "problem-endpoints") return "problem-endpoints";
-  return "search";
+  const mode = searchObj.meta.searchMode;
+  return isTraceOverviewMode(mode) ? mode : "search";
 });
 const router = useRouter();
 const { t } = useI18nTyped();
@@ -450,6 +463,8 @@ const searchResultRef = ref<any>(null);
 const searchBarRef = ref(null);
 const serviceGraphRef = ref<any>(null);
 const servicesCatalogRef = ref<any>(null);
+const streamLoadFailed = ref(false);
+const streamListOrg = ref("");
 const splitterModel = ref(90);
 const fieldValues = ref({});
 
@@ -519,6 +534,7 @@ let currentSearchTraceId: string | null = null;
 let currentCountTraceId: string | null = null;
 // Bumped when the page leaves, so a load still awaiting the parser or stream list drops its results.
 let pageGeneration = 0;
+let childSelectionVersion = 0;
 let pageLoaded = false;
 // A landing claimed by a load the page left mid-way, replayed by the next load.
 let pendingLanding: { run: boolean } | null = null;
@@ -562,10 +578,17 @@ function getQueryTransform() {
 
 async function getStreamList() {
   const generation = pageGeneration;
+  const selectionVersion = childSelectionVersion;
+  const org = store.state.selectedOrganization.identifier;
+  const stale = () =>
+    generation !== pageGeneration ||
+    selectionVersion !== childSelectionVersion ||
+    org !== store.state.selectedOrganization.identifier;
+  streamListOrg.value = "";
   try {
     return getStreams("traces", false)
       .then(async (res) => {
-        if (generation !== pageGeneration) return;
+        if (stale()) return;
         searchObj.data.streamResults = res;
 
         if (res.list.length > 0) {
@@ -590,7 +613,7 @@ async function getStreamList() {
         }
 
         await extractFields();
-        if (generation !== pageGeneration) return;
+        if (stale()) return;
         correlationFilters.restore();
 
         // Restore filter chips from the editor value. The single mount search is
@@ -602,8 +625,9 @@ async function getStreamList() {
           });
       })
       .catch((e) => {
-        if (generation !== pageGeneration) return;
-        searchObj.loadingStream = false;
+        if (stale()) return;
+        streamLoadFailed.value = true;
+        if (activeTab.value === "performance-regression") return;
         toast({
           variant: "error",
           message: t("traces.index.errorPullingIndex", { message: e.message }),
@@ -613,11 +637,16 @@ async function getStreamList() {
         if (generation === pageGeneration) searchObj.loadingStream = false;
       });
   } catch (e) {
+    streamLoadFailed.value = true;
     searchObj.loadingStream = false;
+    if (activeTab.value === "performance-regression") return;
     console.error("Error while getting streams", e);
     showErrorNotification(t("traces.index.errorGettingStreams"));
   }
 }
+
+const streamOptions = (streams: TraceStreamSelectionItem[]) =>
+  streams.map(({ name }) => ({ label: name, value: name }));
 
 function loadStreamLists() {
   try {
@@ -625,10 +654,7 @@ function loadStreamLists() {
     const previouslySelectedStream = searchObj.data.stream.selectedStream.value;
     const persistedStream = restoreTracesStream(store.state.selectedOrganization.identifier);
     const streams = searchObj.data.streamResults.list;
-    searchObj.data.stream.streamLists = streams.map((item: any) => ({
-      label: item.name,
-      value: item.name,
-    }));
+    searchObj.data.stream.streamLists = streamOptions(streams);
 
     const selectedStream = resolveTraceStream(streams, [
       typeof queryParams.stream === "string" ? queryParams.stream : "",
@@ -641,6 +667,7 @@ function loadStreamLists() {
         label: selectedStream,
         value: selectedStream,
       };
+      streamListOrg.value = store.state.selectedOrganization.identifier;
     } else {
       searchObj.data.stream.selectedStream = { label: "", value: "" };
       searchObj.loading = false;
@@ -785,7 +812,7 @@ function dropKeptCount(results: any) {
 function fetchTracesCount() {
   const queryReq = searchObj.data.queryPayload;
   const results = searchObj.data.queryResults;
-  if (!queryReq || !selectedStreamName.value) {
+  if (!queryReq || !selectedStreamName.value || activeTab.value === "performance-regression") {
     dropKeptCount(results);
     return;
   }
@@ -1286,8 +1313,12 @@ async function extractFields() {
       ];
       let ftsKeys;
 
-      const stream = await getStream(searchObj.data.stream.selectedStream.value, "traces", true);
-      if (generation !== pageGeneration) return;
+      const requestedStream = searchObj.data.stream.selectedStream.value;
+      const stale = () =>
+        generation !== pageGeneration ||
+        requestedStream !== searchObj.data.stream.selectedStream.value;
+      const stream = await getStream(requestedStream, "traces", true);
+      if (stale()) return;
       // Mirror the real stats (doc_time_min/max) into streamResults so that
       // TracesNoEventsState can compute streamDocTimeRange correctly.
       const streamResultEntry = searchObj.data.streamResults.list?.find(
@@ -1382,7 +1413,7 @@ async function extractFields() {
           loadKeyFields(),
           loadFieldGrouping(),
         ]);
-        if (generation !== pageGeneration) return;
+        if (stale()) return;
         const grouping = (fieldGrouping as FieldGroupingConfig).prefix_aliases
           ? (fieldGrouping as FieldGroupingConfig)
           : null;
@@ -1486,6 +1517,7 @@ async function loadPageData() {
   const landing = takeRecentLanding("traces") ?? pendingLanding;
   pendingLanding = landing;
   searchObj.loadingStream = true;
+  streamLoadFailed.value = false;
   if (!searchObj.data?.queryResults?.hits?.length) searchObj.data.resultGrid.currentPage = 0;
 
   // resetSearchObj();
@@ -1531,6 +1563,30 @@ const reopensStagedEdit = () =>
   tracesRunIsStaged(searchObj, store.state.zoConfig?.auto_query_enabled);
 
 const pageActive = ref(true);
+
+// The catalog can select a confirmed stream while the previous stream's schema is still loading.
+const confirmedStream = () => {
+  const org = streamListOrg.value;
+  if (!org || !pageActive.value || streamLoadFailed.value) return "";
+  if (
+    org !== searchObj.organizationIdentifier ||
+    org !== store.state.selectedOrganization.identifier
+  )
+    return "";
+  const stream = searchObj.data.stream.selectedStream.value;
+  return searchObj.data.stream.streamLists.some((option) => option.value === stream) ? stream : "";
+};
+
+watchEffect((onCleanup) => {
+  const stream = confirmedStream();
+  if (!stream) return;
+  const selection = { org: streamListOrg.value, stream };
+  activeTraceStream.value = selection;
+  onCleanup(() => {
+    if (activeTraceStream.value === selection) activeTraceStream.value = undefined;
+  });
+});
+
 let activatedBefore = false;
 let shownQueryKey = "";
 let searchInterrupted = false;
@@ -1566,6 +1622,7 @@ function stopInFlightRequests() {
 
 async function initializePage() {
   const generation = pageGeneration;
+  const selectionVersion = childSelectionVersion;
   pageLoaded = false;
   if (
     searchObj.organizationIdentifier &&
@@ -1573,6 +1630,7 @@ async function initializePage() {
   ) {
     resetSearchObj();
   }
+  searchObj.organizationIdentifier = store.state.selectedOrganization.identifier;
   restoreUrlQueryParams();
   // A handoff URL from Service Graph / Services Catalog (or a bookmark of one)
   // carries a prebuilt filter; apply it before the first query runs.
@@ -1581,7 +1639,7 @@ async function initializePage() {
   searchObj.loadingStream = true;
   await loadTracesParser().catch((e) => console.error("Failed to load the traces parser", e));
   if (generation !== pageGeneration) return;
-  if (!searchObj.loading) {
+  if (!searchObj.loading && selectionVersion === childSelectionVersion) {
     await loadPageData();
   } else {
     searchObj.loadingStream = false;
@@ -1687,6 +1745,7 @@ onActivated(async () => {
 
 /** Runs the search; `record` is false for runs no user asked for, such as a page landing. */
 const runQueryFn = (record = true) => {
+  if (activeTab.value === "performance-regression") return;
   searchObj.data.resultGrid.currentPage = pendingUrlPage ?? 0;
   pendingUrlPage = null;
   searchObj.runQuery = false;
@@ -1847,12 +1906,22 @@ const onSearchModeChange = (mode: TraceSearchMode) => {
 };
 
 watch(
-  () => [router.currentRoute.value.name, router.currentRoute.value.query.tab] as const,
-  ([routeName, tab]) => {
+  () => router.currentRoute.value,
+  ({ name: routeName, query: { tab, stream } }) => {
     // A cached page applies the URL it returns to on activation, not while it sits in the cache.
     if (routeName !== "traces" || !pageActive.value) return;
     const mode = supportedTraceSearchMode(tab);
     if (mode !== searchObj.meta.searchMode) {
+      // History entries can name the same stream even after the user staged a different one.
+      if (
+        (mode === "performance-regression" || activeTab.value === "performance-regression") &&
+        typeof stream === "string" &&
+        stream !== searchObj.data.stream.selectedStream.value
+      ) {
+        restoreUrlQueryParams();
+        void loadPageData();
+        return;
+      }
       onSearchModeChange(mode);
       return;
     }
@@ -2309,14 +2378,49 @@ const onRecentRestore = (entry: QueryHistoryEntry, when: RestoreTime, run: boole
 };
 
 const streamChangeDialog = ref({ show: false, pendingStream: "" });
+let childStreams: { org: string; streams: TraceStreamSelectionItem[] } | undefined;
 
-const applyStreamChange = async (newStream: string) => {
+watch(activeTab, () => {
+  childStreams = undefined;
+  streamChangeDialog.value.show = false;
+});
+
+function onChildStreamsLoaded(org: string, streams: TraceStreamSelectionItem[]) {
+  // A kept-alive picker can receive its list while the page is inactive.
+  if (org === store.state.selectedOrganization.identifier) childStreams = { org, streams };
+}
+
+function selectChildStream(newStream: string, source: "picker" | "handoff") {
+  if (childStreams) {
+    const { org, streams } = childStreams;
+    if (
+      org !== store.state.selectedOrganization.identifier ||
+      org !== searchObj.organizationIdentifier
+    )
+      return false;
+    // An insight may target a detector stream outside the catalog picker.
+    if (streams.some(({ name }) => name === newStream)) {
+      childSelectionVersion++;
+      searchObj.data.streamResults = { ...searchObj.data.streamResults, list: streams };
+      searchObj.data.stream.streamLists = streamOptions(streams);
+      streamListOrg.value = org;
+      streamLoadFailed.value = false;
+    } else if (source === "picker") {
+      return false;
+    }
+  }
   searchObj.data.stream.selectedStream = {
     label: newStream,
     value: newStream,
   };
-  searchObj.data.editorValue = "";
+  return true;
+}
+
+const applyStreamChange = async (newStream: string) => {
+  if (!pageActive.value) return;
   streamChangeDialog.value.show = false;
+  if (!selectChildStream(newStream, "picker")) return;
+  searchObj.data.editorValue = "";
   await onChangeStream();
 };
 
@@ -2401,16 +2505,9 @@ watch(
 // by watching `searchObj.data.query`.
 
 const handleServiceGraphViewTraces = (data: ViewTracesPayload) => {
-  // Switch to search tab
+  if (!pageActive.value) return;
+  if (data.stream && !selectChildStream(data.stream, "handoff")) return;
   searchObj.meta.searchMode = data.mode;
-
-  // Set the selected stream in dropdown
-  if (data.stream) {
-    searchObj.data.stream.selectedStream = {
-      label: data.stream,
-      value: data.stream,
-    };
-  }
 
   // Set the filter query (just the WHERE condition, no SELECT or ORDER BY).
   // buildViewTracesFilter returns "" when the payload names no service, which
@@ -2477,20 +2574,37 @@ const applyHandoffFilter = (): boolean => {
 //   }, 300);
 // });
 
-// Watch for active tab changes and update URL
 watch(
-  () => searchObj.meta.searchMode,
-  (mode) => {
+  [
+    () => searchObj.meta.searchMode,
+    () => (searchObj.meta.searchMode === "performance-regression" ? confirmedStream() : ""),
+  ],
+  ([mode, stream]) => {
+    if (!pageActive.value) return;
+    const current = router.currentRoute.value.query;
+    const query = { ...current, tab: mode };
+    delete query.search_mode;
+    // With Auto Run off the URL still names the last submitted stream, but regression uses the staged one.
+    if (mode === "performance-regression") {
+      if (stream) query.stream = stream;
+      query.org_identifier = store.state.selectedOrganization.identifier;
+    }
     if (
-      router.currentRoute.value.query.tab === mode &&
-      router.currentRoute.value.query.search_mode === undefined
+      current.tab === mode &&
+      current.search_mode === undefined &&
+      current.stream === query.stream &&
+      current.org_identifier === query.org_identifier
     ) {
       return;
     }
-    const query = { ...router.currentRoute.value.query };
-    delete query.search_mode;
-    query.tab = mode;
-    router.replace({ query });
+    if (
+      current.tab !== mode &&
+      (mode === "performance-regression" || current.tab === "performance-regression")
+    ) {
+      router.push({ query });
+    } else {
+      router.replace({ query });
+    }
   },
 );
 

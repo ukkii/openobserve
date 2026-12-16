@@ -14,6 +14,8 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
+import type { TraceSearchMode } from "@/ts/interfaces/traces/trace.types";
+import { activeTraceStream } from "@/utils/traces/streamSelection";
 import { defineComponent, h, KeepAlive, nextTick, reactive, ref } from "vue";
 import { mount, flushPromises, VueWrapper } from "@vue/test-utils";
 import Index from "@/plugins/traces/Index.vue";
@@ -165,7 +167,7 @@ const mockSearchObj = {
     showQuery: true,
     showHistogram: true,
     sqlMode: false,
-    searchMode: "traces" as "traces" | "spans" | "service-graph" | "services-catalog",
+    searchMode: "traces" as TraceSearchMode,
     resultGrid: {
       rowsPerPage: 25,
       sortBy: "start_time" as string,
@@ -731,10 +733,350 @@ describe("Index.vue (Main Traces Page)", () => {
             "search-result": true,
             "service-graph": true,
             "services-catalog": true,
+            "problem-endpoints": true,
+            "performance-regression": {
+              name: "performance-regression",
+              props: ["streamLoadFailed"],
+              emits: ["retry-streams"],
+              template: "<div />",
+            },
             SanitizedHtmlRenderer: true,
           },
         },
       });
+
+    it("retries rejected stream discovery and restores a non-default stream without a duplicate toast", async () => {
+      const query = {
+        tab: "performance-regression",
+        org_identifier: "default",
+        stream: "test-stream",
+      };
+      routerCurrentRouteSpy.mockReturnValue(
+        ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute,
+      );
+      mockGetStreams.mockRejectedValueOnce(new Error("Service unavailable"));
+      wrapper = mountIndex();
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      await flushPromises();
+
+      const panel = wrapper.getComponent({ name: "performance-regression" });
+      expect(panel.props("streamLoadFailed")).toBe(true);
+      expect(activeTraceStream.value).toBeUndefined();
+      expect(mockToast).not.toHaveBeenCalled();
+      panel.vm.$emit("retry-streams");
+      expect(mockSearchObj.loadingStream).toBe(true);
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      await flushPromises();
+
+      expect(mockGetStreams).toHaveBeenCalledTimes(2);
+      expect(panel.props("streamLoadFailed")).toBe(false);
+      expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+      expect(mockSearchObj.data.stream.streamLists).toContainEqual({
+        label: "test-stream",
+        value: "test-stream",
+      });
+      expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+    });
+
+    it("restores the saved regression stream on Back when the adjacent URL names the same stream", async ({
+      onTestFinished,
+    }) => {
+      localStorage.setItem("oo_toggle_auto_run", "false");
+      store.state.zoConfig.auto_query_enabled = true;
+      onTestFinished(() => {
+        delete store.state.zoConfig.auto_query_enabled;
+        localStorage.removeItem("oo_toggle_auto_run");
+      });
+      const query = { tab: "performance-regression", org_identifier: "default", stream: "default" };
+      const route = ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute;
+      routerCurrentRouteSpy.mockReturnValue(route);
+      wrapper = mountIndex();
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      route.value = { ...route.value, query: { ...query, tab: "services-catalog" } };
+      await flushPromises();
+      await wrapper.vm.applyStreamChange("test-stream");
+      expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+      routerPushSpy.mockClear();
+      routerReplaceSpy.mockClear();
+
+      route.value = { ...route.value, query };
+      await flushPromises();
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      expect(mockSearchObj.meta.searchMode).toBe("performance-regression");
+      expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+      expect(routerPushSpy).not.toHaveBeenCalled();
+      expect(routerReplaceSpy).not.toHaveBeenCalled();
+      expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+    });
+
+    it("publishes the live stream only while this Traces page is active", async ({
+      onTestFinished,
+    }) => {
+      const original = mockSearchObj.data.stream;
+      mockSearchObj.data.stream = reactive({ ...original });
+      onTestFinished(() => {
+        mockSearchObj.data.stream = original;
+      });
+      const query = { tab: "services-catalog", org_identifier: "default", stream: "default" };
+      routerCurrentRouteSpy.mockReturnValue(
+        ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute,
+      );
+      wrapper = mountIndex();
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      mockSearchObj.data.stream.selectedStream = { label: "test-stream", value: "test-stream" };
+      await nextTick();
+      expect(activeTraceStream.value).toEqual({ org: "default", stream: "test-stream" });
+      wrapper.vm.pageActive = false;
+      await nextTick();
+      expect(activeTraceStream.value).toBeUndefined();
+      wrapper.vm.pageActive = true;
+      await nextTick();
+      expect(activeTraceStream.value?.stream).toBe("test-stream");
+      wrapper.unmount();
+      expect(activeTraceStream.value).toBeUndefined();
+    });
+
+    it.for([
+      { entry: "flyout", tab: "services-catalog", refreshed: false },
+      { entry: "toolbar", tab: "services-catalog", refreshed: false },
+      { entry: "flyout", tab: "services-catalog", refreshed: true },
+      { entry: "toolbar", tab: "services-catalog", refreshed: true },
+      { entry: "flyout", tab: "service-graph", refreshed: true },
+      { entry: "toolbar", tab: "service-graph", refreshed: true },
+    ])(
+      "keeps the staged stream via the $entry while the original schema is pending ($tab refreshed $refreshed)",
+      async ({ entry, tab, refreshed }, { onTestFinished }) => {
+        const original = mockSearchObj.data.stream;
+        const datetime = { ...mockSearchObj.data.datetime };
+        mockSearchObj.data.stream = reactive({ ...original });
+        localStorage.setItem("oo_toggle_auto_run", "false");
+        store.state.zoConfig.auto_query_enabled = true;
+        onTestFinished(() => {
+          delete store.state.zoConfig.auto_query_enabled;
+          localStorage.removeItem("oo_toggle_auto_run");
+          mockSearchObj.data.stream = original;
+          mockSearchObj.data.datetime = datetime;
+        });
+        let resolveList!: (value: typeof mockStreamList) => void;
+        let resolveSchema!: (value: (typeof mockStreamList.list)[number]) => void;
+        mockGetStreams.mockReturnValueOnce(new Promise((resolve) => (resolveList = resolve)));
+        mockGetStream.mockReturnValueOnce(new Promise((resolve) => (resolveSchema = resolve)));
+        const previous = { tab, org_identifier: "default", stream: "default" };
+        const route = ref({
+          name: "traces",
+          path: "/traces",
+          query: previous,
+        }) as typeof router.currentRoute;
+        routerCurrentRouteSpy.mockReturnValue(route);
+        wrapper = mountIndex();
+        await flushPromises();
+        expect(activeTraceStream.value).toBeUndefined();
+
+        resolveList(refreshed ? { list: mockStreamList.list.slice(0, 1) } : mockStreamList);
+        await flushPromises();
+        expect(mockGetStream).toHaveBeenCalledWith("default", "traces", true);
+        if (refreshed) {
+          const child = wrapper.getComponent({ name: tab });
+          child.vm.$emit("streams-loaded", "previous-org", mockStreamList.list);
+          expect(mockSearchObj.data.stream.streamLists).toHaveLength(1);
+          child.vm.$emit("streams-loaded", "default", mockStreamList.list);
+          expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+          expect(mockGetStreams).toHaveBeenCalledTimes(1);
+        }
+        await wrapper.vm.applyStreamChange("test-stream");
+        expect(mockSearchObj.loadingStream).toBe(true);
+        const query = { ...previous, tab: "performance-regression", stream: "test-stream" };
+        if (entry === "flyout") {
+          expect(activeTraceStream.value).toEqual({ org: "default", stream: "test-stream" });
+          route.value = {
+            ...route.value,
+            query: { ...query, stream: activeTraceStream.value?.stream },
+          };
+        } else {
+          wrapper
+            .getComponent({ name: "search-bar" })
+            .vm.$emit("update:searchMode", "performance-regression");
+          await flushPromises();
+          expect(routerPushSpy).toHaveBeenCalledExactlyOnceWith({ query });
+          route.value = { ...route.value, query };
+        }
+        await flushPromises();
+        const fields = [...mockSearchObj.data.stream.selectedStreamFields];
+        resolveSchema(mockStreamList.list[0]);
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        await flushPromises();
+        expect(mockSearchObj.meta.searchMode).toBe("performance-regression");
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+        expect(mockSearchObj.data.stream.streamLists).toContainEqual({
+          label: "test-stream",
+          value: "test-stream",
+        });
+        expect(mockSearchObj.data.stream.selectedStreamFields).toEqual(fields);
+        expect(activeTraceStream.value?.stream).toBe("test-stream");
+        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+      },
+    );
+
+    it.for(["service-graph", "services-catalog"])(
+      "retains an accepted %s selection when the initial stream list arrives last",
+      async (tab, { onTestFinished }) => {
+        const datetime = { ...mockSearchObj.data.datetime };
+        onTestFinished(() => {
+          mockSearchObj.data.datetime = datetime;
+        });
+        const query = { tab, org_identifier: "default", stream: "default" };
+        routerCurrentRouteSpy.mockReturnValue(
+          ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute,
+        );
+        let resolveList!: (value: typeof mockStreamList) => void;
+        mockGetStreams.mockReturnValueOnce(new Promise((resolve) => (resolveList = resolve)));
+        wrapper = mountIndex();
+        await flushPromises();
+        const child = wrapper.getComponent({ name: tab });
+        child.vm.$emit("streams-loaded", "default", mockStreamList.list);
+        child.vm.$emit("request:stream-change", "test-stream");
+        await flushPromises();
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+        resolveList({ list: mockStreamList.list.slice(0, 1) });
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+        expect(activeTraceStream.value?.stream).toBe("test-stream");
+      },
+    );
+
+    it("opens a regression deep link without starting a trace search or changing the picker", async () => {
+      const currentRoute = ref({
+        name: "traces",
+        path: "/traces",
+        query: {
+          tab: "performance-regression",
+          stream: "default",
+          org_identifier: "default",
+          search_mode: "traces",
+        },
+      }) as typeof router.currentRoute;
+      routerCurrentRouteSpy.mockReturnValue(currentRoute);
+      const datetime = { ...mockSearchObj.data.datetime };
+      wrapper = mountIndex();
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      await flushPromises();
+
+      expect(wrapper.findComponent({ name: "performance-regression" }).exists()).toBe(true);
+      expect(wrapper.find("#tracesThirdLevel").exists()).toBe(false);
+      expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+      expect(routerReplaceSpy).toHaveBeenCalledWith({
+        query: { tab: "performance-regression", stream: "default", org_identifier: "default" },
+      });
+      wrapper.vm.runQueryFn();
+      await flushPromises();
+      expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+      expect(mockSearchObj.data.datetime).toEqual(datetime);
+
+      currentRoute.value = {
+        ...currentRoute.value,
+        query: { ...currentRoute.value.query, tab: "problem-endpoints" },
+      };
+      await flushPromises();
+      expect(wrapper.findComponent({ name: "performance-regression" }).exists()).toBe(false);
+      expect(wrapper.findComponent({ name: "problem-endpoints" }).exists()).toBe(true);
+      expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+      expect(routerPushSpy).not.toHaveBeenCalled();
+    });
+
+    it("adds a history entry for the regression tab and preserves stream and organization", async () => {
+      const query = { tab: "services-catalog", org_identifier: "default", stream: "default" };
+      routerCurrentRouteSpy.mockReturnValue(
+        ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute,
+      );
+      wrapper = mountIndex();
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      await flushPromises();
+
+      wrapper
+        .getComponent({ name: "search-bar" })
+        .vm.$emit("update:searchMode", "performance-regression");
+      await flushPromises();
+
+      expect(routerPushSpy).toHaveBeenCalledWith({
+        query: { ...query, tab: "performance-regression" },
+      });
+      expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+    });
+
+    it.for(["toolbar", "flyout"])(
+      "shares and reloads the staged stream when entering regression from the %s",
+      async (entry, { onTestFinished }) => {
+        localStorage.setItem("oo_toggle_auto_run", "false");
+        store.state.zoConfig.auto_query_enabled = true;
+        onTestFinished(() => {
+          delete store.state.zoConfig.auto_query_enabled;
+          localStorage.removeItem("oo_toggle_auto_run");
+        });
+        const previous = { tab: "spans", stream: "default" };
+        const route = ref({
+          name: "traces",
+          path: "/traces",
+          query: previous,
+        }) as typeof router.currentRoute;
+        routerCurrentRouteSpy.mockReturnValue(route);
+        wrapper = mountIndex();
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        await flushPromises();
+        routerPushSpy.mockClear();
+        routerReplaceSpy.mockClear();
+        mockFetchQueryDataWithHttpStream.mockClear();
+
+        await wrapper.vm.applyStreamChange("test-stream");
+        expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+        if (entry === "toolbar") {
+          wrapper
+            .getComponent({ name: "search-bar" })
+            .vm.$emit("update:searchMode", "performance-regression");
+        } else {
+          route.value = {
+            ...route.value,
+            query: { ...previous, stream: "test-stream", tab: "performance-regression" },
+          };
+        }
+        await flushPromises();
+
+        const query = {
+          tab: "performance-regression",
+          org_identifier: "default",
+          stream: "test-stream",
+        };
+        const write = entry === "toolbar" ? routerPushSpy : routerReplaceSpy;
+        expect(write).toHaveBeenCalledExactlyOnceWith({ query });
+        expect(entry === "toolbar" ? routerReplaceSpy : routerPushSpy).not.toHaveBeenCalled();
+        expect(previous).toEqual({ tab: "spans", stream: "default" });
+
+        wrapper.unmount();
+        mockSearchObj.loading = false;
+        mockSearchObj.data.stream.selectedStream = { label: "", value: "" };
+        route.value = { ...route.value, query };
+        wrapper = mountIndex();
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        await flushPromises();
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+        expect(wrapper.findComponent({ name: "performance-regression" }).exists()).toBe(true);
+        expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+
+        route.value = { ...route.value, query: previous };
+        await flushPromises();
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        expect(mockSearchObj.meta.searchMode).toBe("spans");
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+
+        mockFetchQueryDataWithHttpStream.mockClear();
+        route.value = { ...route.value, query };
+        await flushPromises();
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        expect(mockSearchObj.meta.searchMode).toBe("performance-regression");
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+        expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+      },
+    );
 
     it("should render the ServiceGraph stub inline in service-graph mode (enterprise)", async () => {
       routerCurrentRouteSpy.mockReturnValue({
@@ -757,6 +1099,94 @@ describe("Index.vue (Main Traces Page)", () => {
       expect(wrapper.findComponent({ name: "services-catalog" }).exists()).toBe(true);
       expect(wrapper.findComponent({ name: "service-graph" }).exists()).toBe(false);
     });
+
+    it.for(["services-catalog", "service-graph"])(
+      "retains a newly discovered stream from %s through View Traces and regression navigation",
+      async (tab, { onTestFinished }) => {
+        const original = mockSearchObj.data.stream;
+        const datetime = { ...mockSearchObj.data.datetime };
+        mockSearchObj.data.stream = reactive({ ...original });
+        onTestFinished(() => {
+          mockSearchObj.data.stream = original;
+          mockSearchObj.data.datetime = datetime;
+        });
+        const query = { tab, org_identifier: "default", stream: "default" };
+        const route = ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute;
+        routerCurrentRouteSpy.mockReturnValue(route);
+        mockGetStreams.mockResolvedValueOnce({ list: mockStreamList.list.slice(0, 1) });
+        wrapper = mountIndex();
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        const child = wrapper.getComponent({ name: tab });
+        child.vm.$emit("streams-loaded", "default", mockStreamList.list);
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+        child.vm.$emit("view-traces", {
+          serviceName: "cart",
+          mode: "traces",
+          stream: "test-stream",
+        });
+        await flushPromises();
+        expect(mockSearchObj.meta.searchMode).toBe("traces");
+        expect(mockSearchObj.data.editorValue).toBe("service_name = 'cart'");
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+        expect(mockSearchObj.data.stream.streamLists).toContainEqual({
+          label: "test-stream",
+          value: "test-stream",
+        });
+        expect(activeTraceStream.value?.stream).toBe("test-stream");
+        route.value = { ...route.value, query: { ...query, tab: "traces" } };
+        await flushPromises();
+        wrapper
+          .getComponent({ name: "search-bar" })
+          .vm.$emit("update:searchMode", "performance-regression");
+        await flushPromises();
+        expect(routerPushSpy).toHaveBeenCalledWith({
+          query: { ...query, tab: "performance-regression", stream: "test-stream" },
+        });
+        expect(mockGetStreams).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("keeps a catalog insight handoff to a parent stream outside the picker list", async () => {
+      const query = { tab: "services-catalog", org_identifier: "default", stream: "default" };
+      routerCurrentRouteSpy.mockReturnValue(
+        ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute,
+      );
+      wrapper = mountIndex();
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+      const child = wrapper.getComponent({ name: "services-catalog" });
+      child.vm.$emit("streams-loaded", "default", mockStreamList.list.slice(0, 1));
+      child.vm.$emit("view-traces", { mode: "traces", stream: "test-stream", serviceName: "cart" });
+      await flushPromises();
+      expect(mockSearchObj.meta.searchMode).toBe("traces");
+      expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+      expect(mockSearchObj.data.stream.streamLists).toHaveLength(2);
+    });
+
+    it.each(["inactive", "previous organization"])(
+      "ignores View Traces when the catalog is out of scope (%s)",
+      async (state) => {
+        const query = { tab: "services-catalog", org_identifier: "default", stream: "default" };
+        routerCurrentRouteSpy.mockReturnValue(
+          ref({ name: "traces", path: "/traces", query }) as typeof router.currentRoute,
+        );
+        wrapper = mountIndex();
+        await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+        const child = wrapper.getComponent({ name: "services-catalog" });
+        child.vm.$emit("streams-loaded", "default", mockStreamList.list);
+        if (state === "inactive") wrapper.vm.pageActive = false;
+        else mockSearchObj.organizationIdentifier = "changed";
+        child.vm.$emit("view-traces", {
+          mode: "traces",
+          stream: "test-stream",
+          serviceName: "cart",
+        });
+        await flushPromises();
+        expect(mockSearchObj.meta.searchMode).toBe("services-catalog");
+        expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+        expect(mockSearchObj.data.editorValue).toBe("");
+        expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+      },
+    );
 
     it("should apply the built filter and switch mode on view-traces from the graph", async () => {
       routerCurrentRouteSpy.mockReturnValue({
@@ -3109,6 +3539,8 @@ describe("Index.vue (Main Traces Page)", () => {
               "search-result": true,
               "service-graph": true,
               "services-catalog": true,
+              "performance-regression": true,
+              ODialog: true,
               SanitizedHtmlRenderer: true,
             },
           },
@@ -3118,6 +3550,102 @@ describe("Index.vue (Main Traces Page)", () => {
 
       afterEach(() => {
         globalThis.localStorage.removeItem("oo_toggle_auto_run");
+      });
+
+      it.for([
+        { tab: "services-catalog", entry: "flyout" },
+        { tab: "services-catalog", entry: "toolbar" },
+        { tab: "service-graph", entry: "flyout" },
+        { tab: "service-graph", entry: "toolbar" },
+      ])(
+        "keeps the $tab list received while inactive for $entry navigation",
+        async ({ tab, entry }, { onTestFinished }) => {
+          const original = mockSearchObj.data.stream;
+          const datetime = { ...mockSearchObj.data.datetime };
+          mockSearchObj.data.stream = reactive({ ...original });
+          localStorage.setItem("oo_toggle_auto_run", "false");
+          store.state.zoConfig.auto_query_enabled = true;
+          const previous = { tab, org_identifier: "default", stream: "default" };
+          const route = ref({
+            name: "traces",
+            path: "/traces",
+            query: previous,
+          }) as typeof router.currentRoute;
+          routerCurrentRouteSpy.mockReturnValue(route);
+          mockGetStreams.mockResolvedValueOnce({ list: mockStreamList.list.slice(0, 1) });
+          const { parentWrapper, show } = mountWithKeepAlive();
+          onTestFinished(() => {
+            parentWrapper.unmount();
+            mockSearchObj.data.stream = original;
+            mockSearchObj.data.datetime = datetime;
+            delete store.state.zoConfig.auto_query_enabled;
+          });
+          await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+          const child = parentWrapper.getComponent({ name: tab });
+          show.value = false;
+          await flushPromises();
+          child.vm.$emit("streams-loaded", "default", mockStreamList.list);
+          await nextTick();
+          expect(activeTraceStream.value).toBeUndefined();
+          expect(mockSearchObj.data.stream.streamLists).toHaveLength(1);
+          show.value = true;
+          await flushPromises();
+          expect(mockGetStreams).toHaveBeenCalledTimes(1);
+          if (entry === "toolbar") mockSearchObj.data.editorValue = "service_name = 'api'";
+          child.vm.$emit("request:stream-change", "test-stream");
+          if (entry === "toolbar") {
+            await nextTick();
+            expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+            parentWrapper.getComponent({ name: "ODialog" }).vm.$emit("click:primary");
+          }
+          await flushPromises();
+          const query = { ...previous, tab: "performance-regression", stream: "test-stream" };
+          if (entry === "flyout") {
+            expect(activeTraceStream.value?.stream).toBe("test-stream");
+            route.value = {
+              ...route.value,
+              query: { ...query, stream: activeTraceStream.value?.stream },
+            };
+          } else {
+            parentWrapper
+              .getComponent({ name: "search-bar" })
+              .vm.$emit("update:searchMode", "performance-regression");
+            await flushPromises();
+            expect(routerPushSpy).toHaveBeenCalledExactlyOnceWith({ query });
+            route.value = { ...route.value, query };
+          }
+          await flushPromises();
+          expect(mockSearchObj.data.stream.selectedStream.value).toBe("test-stream");
+          expect(mockSearchObj.data.stream.streamLists).toHaveLength(2);
+          expect(mockFetchQueryDataWithHttpStream).not.toHaveBeenCalled();
+        },
+      );
+
+      it("rejects a pending stream confirmation after changing organizations", async () => {
+        routerCurrentRouteSpy.mockReturnValue(
+          ref({
+            name: "traces",
+            path: "/traces",
+            query: { tab: "services-catalog", stream: "default" },
+          }) as typeof router.currentRoute,
+        );
+        const { parentWrapper } = mountWithKeepAlive();
+        try {
+          await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
+          const child = parentWrapper.getComponent({ name: "services-catalog" });
+          child.vm.$emit("streams-loaded", "default", mockStreamList.list);
+          mockSearchObj.data.editorValue = "service_name = 'api'";
+          child.vm.$emit("request:stream-change", "test-stream");
+          await nextTick();
+          store.state.selectedOrganization.identifier = "new-org";
+          parentWrapper.getComponent({ name: "ODialog" }).vm.$emit("click:primary");
+          await flushPromises();
+          expect(mockSearchObj.data.stream.selectedStream.value).toBe("default");
+          expect(mockSearchObj.data.editorValue).toBe("service_name = 'api'");
+        } finally {
+          parentWrapper.unmount();
+          store.state.selectedOrganization.identifier = "default";
+        }
       });
 
       it("should call resetSearchObj and loadPageData when org mismatch is detected on activation", async () => {

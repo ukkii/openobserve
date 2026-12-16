@@ -1498,6 +1498,21 @@ describe("ServicesCatalog", () => {
         const selector = wrapper.find('[data-test="services-catalog-stream-selector"]');
         expect(selector.exists()).toBe(true);
         expect(wrapper.vm.availableStreams).toEqual(["default", "production", "staging"]);
+        expect(wrapper.emitted("streams-loaded")).toEqual([
+          ["test-org", [{ name: "default" }, { name: "production" }, { name: "staging" }]],
+        ]);
+        expect(mockGetStreams).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not publish another organization's delayed list", async () => {
+        let resolve!: (value: unknown) => void;
+        mockGetStreams.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+        wrapper = mountServicesCatalog();
+        wrapper.vm.store.state.selectedOrganization.identifier = "another-org";
+        resolve({ list: [{ name: "old-stream" }] });
+        await flushPromises();
+        expect(wrapper.emitted("streams-loaded")).toBeUndefined();
+        expect(wrapper.vm.availableStreams).toEqual([]);
       });
 
       it("should render stream selector when no streams are available", async () => {

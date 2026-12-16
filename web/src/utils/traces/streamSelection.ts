@@ -1,5 +1,10 @@
 // Copyright 2026 OpenObserve Inc.
 
+import { shallowRef } from "vue";
+
+// Persisted preferences are shared by tabs, but a staged stream belongs to one open explorer.
+export const activeTraceStream = shallowRef<{ org: string; stream: string }>();
+
 export interface TraceStreamSelectionItem {
   name: string;
   stats?: {

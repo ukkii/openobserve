@@ -65,6 +65,7 @@ import {
 import type { Point } from "./hoverIntent";
 import { findContentFocusTarget } from "./railFocus";
 import { isInputFocused } from "@/utils/keyboardShortcuts";
+import { activeTraceStream } from "@/utils/traces/streamSelection";
 import useBreakpoint from "@/composables/useBreakpoint";
 import { useTrialPaywall } from "@/composables/useTrialPaywall";
 import {
@@ -290,6 +291,13 @@ function childTo(child: SubnavChild) {
   if (child.tab) {
     delete query.search_mode;
     query.tab = child.tab;
+    if (route.name === "traces" && child.tab === "performance-regression" && orgIdentifier.value) {
+      const selected = activeTraceStream.value;
+      if (selected && selected.org === orgIdentifier.value) query.stream = selected.stream;
+      else if (route.query.org_identifier && route.query.org_identifier !== orgIdentifier.value) {
+        delete query.stream;
+      }
+    }
   }
   return { name: child.name, query };
 }

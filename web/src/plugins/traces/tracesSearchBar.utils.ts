@@ -146,7 +146,7 @@ export type TracesToolbarStage = "full" | "compactButtons" | "iconToggle" | "res
 export const TRACES_TOOLBAR_WIDTHS = {
   gap: 6,
   buffer: 60,
-  toggle: { enterprise: { text: 528, icon: 186 }, oss: { text: 404, icon: 150 } },
+  toggle: { enterprise: { text: 712, icon: 222 }, oss: { text: 588, icon: 186 } },
   drillDown: { text: 97, icon: 36 },
   reset: { text: 72, icon: 36 },
   more: 70,

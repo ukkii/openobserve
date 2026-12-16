@@ -370,6 +370,24 @@ describe("ServiceGraph.vue - Cache Invalidation & Data Refresh", () => {
   });
 
   describe("Cache Invalidation on Stream Filter Change", () => {
+    it("publishes the refreshed graph streams for the current organization", async () => {
+      wrapper = createWrapper();
+      await flushPromises();
+      expect(wrapper.emitted("streams-loaded")).toEqual([
+        ["test-org", [{ name: "default" }, { name: "stream1" }, { name: "stream2" }]],
+      ]);
+    });
+
+    it("discards the refreshed graph streams after an organization change", async () => {
+      wrapper = createWrapper();
+      mockStore.state.selectedOrganization.identifier = "new-org";
+      await flushPromises();
+      expect(wrapper.vm.availableStreams).toEqual([]);
+      expect(wrapper.emitted("streams-loaded")).toBeUndefined();
+      expect(serviceGraphService.getCurrentTopology).not.toHaveBeenCalled();
+      expect(searchService.search).not.toHaveBeenCalled();
+    });
+
     // onStreamFilterChange now only emits "request:stream-change" to the parent.
     // The parent is responsible for updating the global stream, which then flows
     // back via the watch on searchObj.data.stream.selectedStream.value.

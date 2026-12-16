@@ -107,6 +107,18 @@ describe("groupNavLinks", () => {
       expect.objectContaining({ name: "traces", tab: "traces" }),
       expect.objectContaining({ name: "traces", tab: "service-graph", gate: "enterprise" }),
       expect.objectContaining({ name: "traces", tab: "services-catalog" }),
+      expect.objectContaining({
+        name: "traces",
+        tab: "problem-endpoints",
+        titleKey: "traces.problemEndpoints.tabLabel",
+        icon: "warning",
+      }),
+      expect.objectContaining({
+        name: "traces",
+        tab: "performance-regression",
+        titleKey: "traces.performanceRegression.tabLabel",
+        icon: "trending-up",
+      }),
     ]);
   });
 
@@ -646,17 +658,13 @@ describe("groupNavLinks", () => {
   });
 
   it("no longer offers Databases on the Traces flyout", () => {
-    // Databases moved to Infra; Traces keeps its own trace-data views.
-    //
-    // Asserted on `tab`, not `name`: every child of this flyout now routes to
-    // the SAME `traces` route and is distinguished by its tab, so a list of
-    // names is four copies of "traces" and could not tell the entries apart —
-    // nor notice a fifth arriving. The tab list is the identity that matters.
     expect(NAV_SUBNAV.traces.map((c) => c.tab)).toEqual([
       "spans",
       "traces",
       "service-graph",
       "services-catalog",
+      "problem-endpoints",
+      "performance-regression",
     ]);
     expect(NAV_SUBNAV.traces.some((c) => c.name === "dbmDatabases")).toBe(false);
   });
