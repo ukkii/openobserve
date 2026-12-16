@@ -16,12 +16,24 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 <template>
   <OPageLayout
+    scroll
     data-test="curator-balance-page"
-    :title="t('curatorBalance.title', { service: raw(CURATOR_SERVICE) })"
+    :title="t('menu.curatorBalance')"
     :subtitle="subtitle"
     icon="compare-arrows"
   >
     <template #actions>
+      <OSelect
+        class="w-52 max-lg:w-36 max-md:w-28"
+        size="sm"
+        searchable
+        :loading="servicesQuery.isPending.value"
+        :model-value="service"
+        :options="serviceOptions"
+        :aria-label="t('curatorBalance.service')"
+        data-test="curator-balance-service"
+        @update:model-value="setService"
+      />
       <OToggleGroup
         :model-value="windowId"
         mobile-dropdown
@@ -47,6 +59,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
       />
     </template>
 
+    <OEmptyState
+      v-if="servicesQuery.isError.value"
+      variant="error"
+      :title="t('curatorBalance.listFailed')"
+      :action-label="t('common.retry')"
+      data-test="curator-balance-service-error"
+      @action="servicesQuery.refetch()"
+    />
     <div class="grid grid-cols-1 gap-4 pb-4 lg:grid-cols-2">
       <section
         class="bg-surface-base border-border-default rounded-surface flex min-w-0 flex-col gap-3 border p-4"
@@ -59,13 +79,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           <p class="text-text-secondary text-xs">{{ t("curatorBalance.matrixHint") }}</p>
         </div>
         <OEmptyState
-          v-if="matrixQuery.isError.value"
+          v-if="matrixEnabled && matrixQuery.isError.value"
           variant="error"
           :title="t('curatorBalance.loadFailed')"
           :action-label="t('common.retry')"
           data-test="curator-balance-matrix-error"
           @action="matrixQuery.refetch()"
         />
+        <OSkeleton v-else-if="minutesLoading" variant="button" class="h-48 w-full" />
+        <p
+          v-else-if="!matrixEnabled"
+          class="text-text-secondary py-8 text-center text-sm"
+          data-test="curator-balance-matrix-unavailable"
+        >
+          {{
+            minutesQuery.isError.value ? t("curatorBalance.loadFailed") : t("curatorBalance.noGrpc")
+          }}
+        </p>
         <template
           v-else-if="matrixQuery.isPending.value || (matrixQuery.isFetching.value && !matrix)"
         >
@@ -78,10 +108,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           v-else-if="!matrix || !matrix.clients.length"
           class="text-text-secondary py-8 text-center text-sm"
         >
-          {{ t("curatorBalance.noTraffic") }}
+          {{ t("curatorBalance.noMatches") }}
         </p>
         <template v-else>
-          <CuratorBalanceMatrix :matrix="matrix" />
+          <CuratorBalanceMatrix :matrix="matrix" :palette="stripPods" />
           <div class="text-text-secondary flex items-center gap-2 text-xs">
             <span>{{ t("curatorBalance.scaleEven") }}</span>
             <span class="bg-gradient-balance-scale h-2.5 w-40 rounded-full" />
@@ -110,18 +140,18 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         />
         <template v-else>
           <PodShareStrip
-            proto="http"
-            :title="raw('HTTP')"
-            :strip="httpStrip"
+            v-for="item in strips"
+            :key="item.proto"
+            :proto="item.proto"
+            :title="item.title"
+            :strip="item.strip"
+            :palette="stripPods"
             :loading="minutesLoading"
           />
-          <PodShareStrip
-            proto="grpc"
-            :title="raw('gRPC')"
-            :strip="grpcStrip"
-            :loading="minutesLoading"
-          />
-          <div class="text-text-secondary flex flex-wrap items-center gap-3 text-xs">
+          <div
+            v-if="stripPods.length"
+            class="text-text-secondary flex flex-wrap items-center gap-3 text-xs"
+          >
             <span v-for="(pod, i) in stripPods" :key="pod" class="inline-flex items-center gap-1">
               <span
                 class="rounded-default size-2.5"
@@ -144,7 +174,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { useStore } from "vuex";
+import { useOrgId } from "@/composables/query/useOrgId";
+import OSelect from "@/lib/forms/Select/OSelect.vue";
 import { useQuery } from "@tanstack/vue-query";
 import { useI18nTyped, raw, type I18nText } from "@/types/i18n";
 import OPageLayout from "@/lib/core/PageLayout/OPageLayout.vue";
@@ -154,6 +185,7 @@ import ORefreshButton from "@/lib/core/RefreshButton/ORefreshButton.vue";
 import OEmptyState from "@/lib/core/EmptyState/OEmptyState.vue";
 import OSkeleton from "@/lib/feedback/Skeleton/OSkeleton.vue";
 import {
+  balanceServicesQuery,
   curatorMatrixQuery,
   curatorMinutesQuery,
   curatorReplicasQuery,
@@ -162,7 +194,8 @@ import CuratorBalanceMatrix from "./CuratorBalanceMatrix.vue";
 import PodShareStrip from "./PodShareStrip.vue";
 import { podColorToken } from "./podColors";
 import {
-  CURATOR_SERVICE,
+  selectedService,
+  type Proto,
   CURATOR_WINDOWS,
   buildMatrix,
   buildStrip,
@@ -171,11 +204,16 @@ import {
 } from "./curatorBalance";
 
 const { t } = useI18nTyped();
-const store = useStore();
+
 const route = useRoute();
 const router = useRouter();
 
-const orgId = computed(() => store.state.selectedOrganization?.identifier ?? "");
+const orgId = useOrgId();
+const service = computed(() => selectedService(route.query.service));
+const setService = (value: unknown) => {
+  if (typeof value !== "string" || value === service.value) return;
+  router.replace({ query: { ...route.query, service: value } });
+};
 
 const windowId = computed<CuratorWindow["id"]>(() => {
   const id = String(route.query.window ?? "1h");
@@ -198,9 +236,13 @@ const range = computed(() =>
 
 const setWindow = (id: unknown) => {
   if (typeof id !== "string" || id === windowId.value) return;
-  nowUs.value = Date.now() * 1000;
   router.replace({ query: { ...route.query, window: id } });
 };
+
+const refresh = () => {
+  nowUs.value = Date.now() * 1000;
+};
+watch([orgId, windowId], refresh);
 
 const progress = reactive({ done: 0, total: 0 });
 const onProgress = (done: number, total: number) => {
@@ -208,51 +250,70 @@ const onProgress = (done: number, total: number) => {
   progress.total = total;
 };
 
-const matrixQuery = useQuery(
-  computed(() => curatorMatrixQuery(orgId.value, range.value.start, range.value.end, onProgress)),
+const servicesQuery = useQuery(
+  computed(() => balanceServicesQuery(orgId.value, range.value.start, range.value.end)),
+);
+const serviceOptions = computed(() =>
+  [...new Set([service.value, ...(servicesQuery.data.value ?? [])])].map((value) => ({
+    value,
+    label: raw(value),
+  })),
 );
 const minutesQuery = useQuery(
-  computed(() => curatorMinutesQuery(orgId.value, range.value.start, range.value.end)),
-);
-const replicasQuery = useQuery(computed(() => curatorReplicasQuery(orgId.value, range.value.end)));
-
-const matrix = computed(() =>
-  matrixQuery.data.value ? buildMatrix(matrixQuery.data.value) : null,
+  computed(() =>
+    curatorMinutesQuery(orgId.value, service.value, range.value.start, range.value.end),
+  ),
 );
 const minutesLoading = computed(() => minutesQuery.isPending.value);
-const httpStrip = computed(() =>
-  minutesQuery.data.value
-    ? buildStrip(minutesQuery.data.value, "http", range.value.start, range.value.end)
-    : null,
-);
-const grpcStrip = computed(() =>
-  minutesQuery.data.value
-    ? buildStrip(minutesQuery.data.value, "grpc", range.value.start, range.value.end)
-    : null,
-);
-const stripPods = computed(() => [
-  ...new Set([...(httpStrip.value?.pods ?? []), ...(grpcStrip.value?.pods ?? [])]),
-]);
+const strips = computed(() => {
+  const rows = minutesQuery.data.value ?? [];
+  const protocols: Proto[] = ["http", "grpc"];
+  if (rows.some((row) => row.proto === "other")) protocols.push("other");
+  return protocols.map((proto) => ({
+    proto,
+    title: proto === "other" ? t("curatorBalance.other") : raw(proto === "http" ? "HTTP" : "gRPC"),
+    strip: buildStrip(rows, proto, range.value.start, range.value.end),
+  }));
+});
+const stripPods = computed(() => [...new Set(strips.value.flatMap((item) => item.strip.pods))]);
 
+const grpcStrip = computed(() => strips.value.find((item) => item.proto === "grpc")?.strip);
+const matrixEnabled = computed(
+  () => !!orgId.value && minutesQuery.isSuccess.value && !!grpcStrip.value?.minutes,
+);
+const matrixQuery = useQuery(
+  computed(() => ({
+    ...curatorMatrixQuery(
+      orgId.value,
+      service.value,
+      range.value.start,
+      range.value.end,
+      onProgress,
+    ),
+    enabled: matrixEnabled.value,
+  })),
+);
+const replicasQuery = useQuery(
+  computed(() => curatorReplicasQuery(orgId.value, service.value, range.value.end)),
+);
+
+const matrix = computed(() =>
+  matrixQuery.data.value ? buildMatrix(matrixQuery.data.value, grpcStrip.value?.pods) : null,
+);
 const sharesHint = computed<I18nText>(() => {
-  const perColumn = httpStrip.value?.minutesPerColumn ?? grpcStrip.value?.minutesPerColumn ?? 1;
+  const perColumn = strips.value[0].strip.minutesPerColumn;
   return perColumn > 1
     ? t("curatorBalance.sharesHintFolded", { minutes: perColumn })
     : t("curatorBalance.sharesHint");
 });
 
-const subtitle = computed<I18nText>(() => {
+const subtitle = computed<I18nText | undefined>(() => {
+  if (!minutesQuery.isSuccess.value) return undefined;
   const replicas = replicasQuery.data.value;
-  const pods = Math.max(matrix.value?.pods.length ?? 0, stripPods.value.length);
+  const pods = stripPods.value.length;
   if (replicas == null) return t("curatorBalance.subtitlePods", { pods }, pods);
   return t("curatorBalance.subtitle", { replicas, pods }, replicas);
 });
 
 const refreshing = computed(() => matrixQuery.isFetching.value || minutesQuery.isFetching.value);
-
-const refresh = () => {
-  nowUs.value = Date.now() * 1000;
-};
-
-watch(orgId, refresh);
 </script>

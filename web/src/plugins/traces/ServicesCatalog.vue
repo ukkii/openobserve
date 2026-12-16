@@ -486,8 +486,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
     <ServiceGraphNodeSidePanel
       v-if="selectedServiceRow"
       :selected-node="selectedServiceNode"
+      :summary="selectedSummary"
       :graph-data="emptyGraphData"
-      :time-range="timeRange"
+      :key="panelSnapshot?.load"
+      :catalog-view="isCatalogService ? catalogView : undefined"
+      @update:catalog-view="catalogView = $event"
+      :time-range="panelSnapshot?.range ?? timeRange"
       :visible="showSidePanel"
       :stream-filter="streamFilter"
       :container-el="catalogContainerRef"
@@ -537,6 +541,7 @@ import { useStore } from "vuex";
 import { useRouter } from "vue-router";
 import searchService from "@/services/search";
 import config from "@/aws-exports";
+import { deriveStatus } from "@/services/system_health.queries";
 import { anomalyConfigsQuery } from "@/services/anomaly_detection.queries";
 import { timestampToTimezoneDate } from "@/utils/timezone";
 import { useListViewState } from "@/composables/useListViewState";
@@ -741,9 +746,44 @@ const selectedServiceNode = computed(() =>
     : null,
 );
 
+const catalogSnapshot = ref<{
+  load: number;
+  org: string;
+  stream: string;
+  range: { startTime: number; endTime: number };
+  ready: boolean;
+}>();
+const isCatalogService = computed(
+  () =>
+    config.isEnterprise !== "true" &&
+    config.isCloud !== "true" &&
+    !!selectedServiceRow.value &&
+    !selectedServiceRow.value.infer_service_name,
+);
+// A new query must discard in-flight detail data, but the same service keeps its controls.
+const defaultCatalogView = () => ({ expanded: false, tab: "endpoints" });
+const catalogView = ref(defaultCatalogView());
+watch(
+  [() => searchObj.organizationIdentifier, streamFilter, () => selectedServiceRow.value?.id],
+  () => {
+    catalogView.value = defaultCatalogView();
+  },
+);
+const panelSnapshot = computed(() => {
+  const snapshot = catalogSnapshot.value;
+  if (!snapshot || !isCatalogService.value) return;
+  if (snapshot.org !== searchObj.organizationIdentifier || snapshot.stream !== streamFilter.value)
+    return;
+  return snapshot;
+});
+const selectedSummary = computed(() => {
+  if (!panelSnapshot.value?.ready) return;
+  return services.value.find((row) => row.id === selectedServiceRow.value?.id);
+});
+
 const emptyGraphData = { nodes: [], edges: [] };
 
-// Stored relative start/end go stale, so the panel resolves "now" when it opens or the range changes.
+// Panels without a summary still resolve relative bounds at open time.
 const timeRange = ref(getEffectiveTimeRange(searchObj.data.datetime));
 watch(
   () => [
@@ -1037,13 +1077,6 @@ const sortedServices = computed(() => {
   });
 });
 
-function deriveStatus(errorRate: number): "healthy" | "degraded" | "warning" | "critical" {
-  if (errorRate > 10) return "critical";
-  if (errorRate > 5) return "warning";
-  if (errorRate > 1) return "degraded";
-  return "healthy";
-}
-
 function formatPercent(value: number): string {
   return value.toFixed(2) + "%";
 }
@@ -1320,6 +1353,14 @@ async function loadServicesCatalog() {
   const { start_time, end_time } = getTimeRange();
 
   const org = searchObj.organizationIdentifier;
+  // A relative selection must drill into the exact interval that produced its counts.
+  catalogSnapshot.value = {
+    load,
+    org,
+    stream: streamName,
+    range: { startTime: start_time, endTime: end_time },
+    ready: false,
+  };
   let flags = schemaFlags.value;
   if (!flags || flags.org !== org || flags.stream !== streamName) {
     flags = await fetchSchemaFlags(org, streamName);
@@ -1343,6 +1384,7 @@ async function loadServicesCatalog() {
   const traceId = generateTraceContext().traceId;
   currentTraceId = traceId;
   // Owned by this request so a superseded search cannot leak rows or real names into the current one.
+  let incomplete = false;
   const rows = new Map<string, ServiceRow>();
   const realNames = new Set<string>();
   const publish = () => {
@@ -1388,8 +1430,20 @@ async function loadServicesCatalog() {
           response.type === "search_response_hits" ||
           response.type === "search_response_metadata"
         ) {
-          const hits: any[] = response.content?.results?.hits ?? [];
+          const results = response.content?.results;
+          incomplete ||= !!(
+            results?.is_partial ||
+            results?.function_error?.length ||
+            results?.new_start_time != null ||
+            results?.new_end_time != null
+          );
+          const hits: any[] = results?.hits ?? [];
           for (const hit of hits) {
+            incomplete ||=
+              !Number.isSafeInteger(hit.total_requests) ||
+              !Number.isSafeInteger(hit.error_count) ||
+              hit.error_count < 0 ||
+              hit.error_count > hit.total_requests;
             const name = hit.service_name ?? "";
             const inferredName = hit._infer_service_name ?? undefined;
             const inferredSystem = hit._infer_service_system ?? undefined;
@@ -1425,6 +1479,7 @@ async function loadServicesCatalog() {
       },
       error: () => {
         if (load !== catalogLoad) return;
+        incomplete = true;
         closePanelIfRowGone();
         isLoading.value = false;
         isSearching.value = false;
@@ -1436,6 +1491,7 @@ async function loadServicesCatalog() {
         closePanelIfRowGone();
         isLoading.value = false;
         isSearching.value = false;
+        if (catalogSnapshot.value) catalogSnapshot.value.ready = !incomplete;
         lastRunAt.value = Date.now();
       },
       reset: () => {

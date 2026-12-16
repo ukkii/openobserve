@@ -34,6 +34,7 @@ import type { AlertLibraryEntry, AlertLibraryFile } from "@/types/alertLibrary";
 import { buildDbmPrefill } from "./fromDbm";
 import { buildDbmLockPrefill } from "./fromDbmLocks";
 import { buildPrefillFromRumFunnel } from "./fromRumFunnel";
+import { buildPrefillFromTraceEndpoint } from "./fromTraceEndpoint";
 
 interface AdapterCase {
   /** Registered source id. */
@@ -55,6 +56,19 @@ interface AdapterCase {
 }
 
 const ADAPTERS: AdapterCase[] = [
+  {
+    name: "traceendpoint",
+    healthy: () =>
+      buildPrefillFromTraceEndpoint({
+        stream: "default",
+        service: "ht-curator",
+        endpoint: "POST /api/orders",
+        failedCondition: "span_status = 'ERROR'",
+        kind: "latency",
+        p95Us: 400_000,
+      }),
+    degenerate: () => buildPrefillFromTraceEndpoint({ kind: "errors" }),
+  },
   {
     name: "panel",
     healthy: () =>

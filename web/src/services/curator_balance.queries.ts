@@ -14,12 +14,15 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import { queryOptions } from "@tanstack/vue-query";
+import { streamSchemaQuery } from "./stream.queries";
 import searchService from "./search";
 import { curatorBalanceKeys } from "./curator_balance.querykeys";
 import { LIVE_STALE_TIME, NORMAL_STALE_TIME } from "@/composables/query/cachePolicy";
 import { queryClient } from "@/composables/query/queryClient";
 import {
-  CURATOR_REPLICAS_QUERY,
+  CURATOR_TRACES_STREAM,
+  replicasQuery,
+  servicesSql,
   grpcMatrixSql,
   matrixChunks,
   mergeMinuteRows,
@@ -53,63 +56,87 @@ async function sqlHits<T>(
     },
     "ui",
   );
-  return (res?.data?.hits ?? []) as T[];
+  const data = res?.data;
+  if (!Array.isArray(data?.hits) || data.is_partial || data.hits.length >= MAX_ROWS) {
+    throw new Error("Incomplete traffic balance data");
+  }
+  return data.hits;
 }
 
-const chunkQuery = (org: string, start: number, end: number) =>
+export const balanceServicesQuery = (org: string, start: number, end: number) =>
   queryOptions({
-    queryKey: curatorBalanceKeys.matrixChunk(org, start, end),
-    queryFn: ({ signal }) => sqlHits<MatrixRow>(org, grpcMatrixSql(), start, end, signal),
+    queryKey: curatorBalanceKeys.services(org, start, end),
+    queryFn: async ({ signal }) =>
+      (await sqlHits<{ service_name: string }>(org, servicesSql, start, end, signal)).map(
+        (row) => row.service_name,
+      ),
+    staleTime: LIVE_STALE_TIME,
+    enabled: !!org,
+  });
+
+const chunkQuery = (org: string, service: string, start: number, end: number) =>
+  queryOptions({
+    queryKey: curatorBalanceKeys.matrixChunk(org, service, start, end),
+    queryFn: ({ signal }) => sqlHits<MatrixRow>(org, grpcMatrixSql(service), start, end, signal),
     staleTime: end <= Date.now() * 1000 - INGEST_LAG_US ? NORMAL_STALE_TIME : LIVE_STALE_TIME,
   });
 
-export const curatorMinutesQuery = (org: string, start: number, end: number) =>
+export const curatorMinutesQuery = (org: string, service: string, start: number, end: number) =>
   queryOptions({
-    queryKey: curatorBalanceKeys.minutes(org, start, end),
-    queryFn: async ({ signal }): Promise<MinuteRow[]> =>
-      mergeMinuteRows(await sqlHits<MinuteRow>(org, minuteSharesSql(), start, end, signal)),
+    queryKey: curatorBalanceKeys.minutes(org, service, start, end),
+    enabled: !!org,
+    queryFn: async ({ signal }): Promise<MinuteRow[]> => {
+      const schema = await queryClient.fetchQuery(
+        streamSchemaQuery(org, CURATOR_TRACES_STREAM, "traces"),
+      );
+      const columns: { name: string }[] = schema.schema ?? schema.fields ?? [];
+      const sql = minuteSharesSql(service, new Set(columns.map((column) => column.name)));
+      return mergeMinuteRows(await sqlHits<MinuteRow>(org, sql, start, end, signal));
+    },
     staleTime: LIVE_STALE_TIME,
   });
 
 /** Sums hour chunks of the join; `onProgress` gets (done, total) as chunks land. */
 export const curatorMatrixQuery = (
   org: string,
+  service: string,
   start: number,
   end: number,
   onProgress?: (done: number, total: number) => void,
 ) =>
   queryOptions({
-    queryKey: curatorBalanceKeys.matrix(org, start, end),
+    queryKey: curatorBalanceKeys.matrix(org, service, start, end),
     queryFn: async ({ signal }): Promise<MatrixRow[]> => {
       const chunks = matrixChunks(start, end);
       const rows: MatrixRow[] = [];
-      let next = 0;
-      let done = 0;
       onProgress?.(0, chunks.length);
-      const worker = async () => {
-        while (next < chunks.length && !signal.aborted) {
-          const [from, to] = chunks[next++];
-          rows.push(...(await queryClient.fetchQuery(chunkQuery(org, from, to))));
-          onProgress?.(++done, chunks.length);
-        }
-      };
-      await Promise.all(Array.from({ length: CHUNK_CONCURRENCY }, worker));
+      for (let i = 0; i < chunks.length; i += CHUNK_CONCURRENCY) {
+        signal.throwIfAborted();
+        const batch = chunks.slice(i, i + CHUNK_CONCURRENCY);
+        const results = await Promise.all(
+          batch.map(([from, to]) => queryClient.fetchQuery(chunkQuery(org, service, from, to))),
+        );
+        signal.throwIfAborted();
+        for (const chunk of results) rows.push(...chunk);
+        onProgress?.(i + batch.length, chunks.length);
+      }
       return rows;
     },
     staleTime: LIVE_STALE_TIME,
   });
 
-export const curatorReplicasQuery = (org: string, end: number) =>
+export const curatorReplicasQuery = (org: string, service: string, end: number) =>
   queryOptions({
-    queryKey: curatorBalanceKeys.replicas(org, Math.floor(end / 60_000_000)),
+    queryKey: curatorBalanceKeys.replicas(org, service, Math.floor(end / 60_000_000)),
+    enabled: !!org,
     queryFn: async (): Promise<number | null> => {
       const res = await searchService.metrics_query({
         org_identifier: org,
-        query: encodeURIComponent(CURATOR_REPLICAS_QUERY),
+        query: encodeURIComponent(replicasQuery(service)),
         end_time: end,
       });
       const value = res?.data?.data?.result?.[0]?.value?.[1];
-      return value == null ? null : Number(value);
+      return value == null || !Number.isFinite(Number(value)) ? null : Number(value);
     },
     staleTime: LIVE_STALE_TIME,
   });

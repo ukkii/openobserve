@@ -33,12 +33,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
       <OSplitter
         :class="[
           'traces-horizontal-splitter h-full',
-          activeTab === 'service-graph' || activeTab === 'services-catalog'
-            ? 'hide-splitter-separator'
-            : '',
+          isTraceOverviewMode(activeTab) ? 'hide-splitter-separator' : '',
         ]"
         v-model="splitterModel"
-        :disable="activeTab === 'service-graph' || activeTab === 'services-catalog'"
+        :disable="isTraceOverviewMode(activeTab)"
         :horizontal="true"
         unit="px"
         :limits="[85, 400]"
@@ -49,7 +47,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           zIndex: '10',
         }"
         :before-class="
-          activeTab === 'service-graph' || activeTab === 'services-catalog'
+          isTraceOverviewMode(activeTab)
             ? 'z-auto overflow-visible max-h-[3.125rem]! max-md:h-auto! max-md:max-h-none!'
             : 'z-auto overflow-visible'
         "
@@ -108,6 +106,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
                 @request:stream-change="onChildStreamChangeRequest"
                 @jump-to-stream-data="onJumpToPanelStreamData"
               />
+            </div>
+
+            <div v-if="activeTab === 'problem-endpoints'" class="h-full overflow-hidden">
+              <ProblemEndpoints class="h-full" @view-traces="handleServiceGraphViewTraces" />
             </div>
 
             <!-- Search Tab Content -->
@@ -317,7 +319,11 @@ import {
   getUUID,
   generateTraceContext,
 } from "@/utils/zincutils";
-import { buildViewTracesFilter, normalizeViewTracesPayload } from "./viewTracesHandoff";
+import {
+  buildViewTracesFilter,
+  normalizeViewTracesPayload,
+  type ViewTracesPayload,
+} from "./viewTracesHandoff";
 import { tracesRunIsStaged, tracesSearchRunSignature } from "./tracesSearchBar.utils";
 import { chartColor } from "@/utils/chartTheme";
 import useHttpStreaming from "@/composables/useStreamingSearch";
@@ -341,7 +347,11 @@ import { parseSpanKindWhereClause } from "@/utils/traces/constants";
 import { logsUtils } from "@/composables/useLogs/logsUtils";
 import { useTracesTableColumns } from "./composables/useTracesTableColumns";
 import { tracesRowNavAnnouncement } from "./composables/tracesRowNav";
-import { resolveTraceSearchMode, type TraceSearchMode } from "@/ts/interfaces/traces/trace.types";
+import {
+  isTraceOverviewMode,
+  resolveTraceSearchMode,
+  type TraceSearchMode,
+} from "@/ts/interfaces/traces/trace.types";
 import { isRangeSelectionCurrent } from "@/plugins/traces/metrics/latencyHeatmap";
 import { isLLMTrace } from "@/utils/llmUtils";
 import ODialog from "@/lib/overlay/Dialog/ODialog.vue";
@@ -390,6 +400,7 @@ const IndexList = defineAsyncComponent(() => import("./IndexList.vue"));
 const SearchResult = defineAsyncComponent(() => import("./SearchResult.vue"));
 const ServiceGraph = defineAsyncComponent(() => import("./ServiceGraph.vue"));
 const ServicesCatalog = defineAsyncComponent(() => import("./ServicesCatalog.vue"));
+const ProblemEndpoints = defineAsyncComponent(() => import("./ProblemEndpoints.vue"));
 
 const supportedTraceSearchMode = (value: unknown): TraceSearchMode =>
   resolveTraceSearchMode(value, config.isEnterprise === "true");
@@ -399,6 +410,7 @@ const { record: recordRecent } = useRecentSearches();
 const activeTab = computed(() => {
   if (searchObj.meta.searchMode === "service-graph") return "service-graph";
   if (searchObj.meta.searchMode === "services-catalog") return "services-catalog";
+  if (searchObj.meta.searchMode === "problem-endpoints") return "problem-endpoints";
   return "search";
 });
 const router = useRouter();
@@ -1814,7 +1826,7 @@ const onErrorOnlyToggled = (value: boolean) => {
 // Handler for Search Mode toggle (Service Graph / Traces / Spans / Services Catalog)
 const onSearchModeChange = (mode: TraceSearchMode) => {
   searchObj.meta.searchMode = mode;
-  if (mode === "service-graph" || mode === "services-catalog") return;
+  if (isTraceOverviewMode(mode)) return;
   if (
     mode === "traces" &&
     searchObj.meta.resultGrid.sortBy !== "start_time" &&
@@ -2176,7 +2188,7 @@ const searchData = (record = true) => {
     return;
   }
 
-  if (activeTab.value === "service-graph" || activeTab.value === "services-catalog") return;
+  if (isTraceOverviewMode(activeTab.value)) return;
 
   runQueryFn(record);
 };
@@ -2388,8 +2400,7 @@ watch(
 // handler (filter add/remove, manual date change, redirect, metrics brush), not
 // by watching `searchObj.data.query`.
 
-// Handler for service graph view traces event
-const handleServiceGraphViewTraces = (data: any) => {
+const handleServiceGraphViewTraces = (data: ViewTracesPayload) => {
   // Switch to search tab
   searchObj.meta.searchMode = data.mode;
 

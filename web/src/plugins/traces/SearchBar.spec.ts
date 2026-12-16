@@ -946,8 +946,8 @@ describe("SearchBar", () => {
     });
 
     it.each([
-      [359, false],
-      [360, true],
+      [395, false],
+      [396, true],
     ])(
       "admits the pinned copy at width %i only when its full width fits: %s",
       async (width, shown) => {
@@ -963,7 +963,7 @@ describe("SearchBar", () => {
     );
 
     it("keeps RED Metrics before Saved Views when only one fits", async () => {
-      useWidth(400);
+      useWidth(436);
       wrapper = mountSearchBar();
       await flushPromises();
       expect(savedViewsGroup().exists()).toBe(true);
@@ -980,7 +980,7 @@ describe("SearchBar", () => {
     it("shrinks the toggle labels for the pinned RED Metrics width", async () => {
       togglePin("savedViews");
       togglePin("histogram");
-      useWidth(660);
+      useWidth(766);
       wrapper = mountSearchBar();
       await flushPromises();
 
@@ -1427,7 +1427,7 @@ describe("SearchBar", () => {
     });
 
     it("drops the button labels first and keeps the view toggle labels", async () => {
-      await mountAt(700);
+      await mountAt(806);
       expect(spansBtn().text()).toContain("traces.spansTab");
       expect(drillDown().text()).not.toContain("traces.drillDown");
       expect(resetBtn().text()).not.toContain("common.reset");
@@ -2674,7 +2674,7 @@ describe("SearchBar", () => {
 
       it("shrinks the toggle labels before the pinned group falls back", async () => {
         widthSpy.mockRestore();
-        widthSpy = mockToolbarWidth(660);
+        widthSpy = mockToolbarWidth(766);
         wrapper = mountSearchBar();
         await flushPromises();
 

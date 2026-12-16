@@ -17,11 +17,14 @@ import { orgKey } from "@/composables/query/keys";
 
 export const curatorBalanceKeys = {
   all: (org: string) => orgKey(org, "curatorBalance"),
-  minutes: (org: string, start: number, end: number) =>
-    orgKey(org, "curatorBalance", "minutes", start, end),
-  matrix: (org: string, start: number, end: number) =>
-    orgKey(org, "curatorBalance", "matrix", start, end),
-  matrixChunk: (org: string, start: number, end: number) =>
-    orgKey(org, "curatorBalance", "matrixChunk", start, end),
-  replicas: (org: string, end: number) => orgKey(org, "curatorBalance", "replicas", end),
+  services: (org: string, start: number, end: number) =>
+    orgKey(org, "curatorBalance", "services", start, end),
+  minutes: (org: string, service: string, start: number, end: number) =>
+    orgKey(org, "curatorBalance", "minutes", service, start, end),
+  matrix: (org: string, service: string, start: number, end: number) =>
+    orgKey(org, "curatorBalance", "matrix", service, start, end),
+  matrixChunk: (org: string, service: string, start: number, end: number) =>
+    orgKey(org, "curatorBalance", "matrixChunk", service, start, end),
+  replicas: (org: string, service: string, end: number) =>
+    orgKey(org, "curatorBalance", "replicas", service, end),
 };

@@ -28,7 +28,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             <span class="inline-flex items-center gap-1">
               <span
                 class="size-2 rounded-full"
-                :style="{ background: `var(${podColorToken(i)})` }"
+                :style="{ background: `var(${podColorToken(palette ? palette.indexOf(pod) : i)})` }"
               />
               {{ pod }}
             </span>
@@ -50,7 +50,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           <td v-for="(calls, i) in client.calls" :key="i" class="p-0">
             <div
               class="rounded-default flex h-12 w-28 flex-col items-center justify-center border tabular-nums"
-              :style="cellStyle(client.total ? calls / client.total : 0)"
+              :style="canScore(client.calls) ? cellStyle(calls / client.total) : undefined"
             >
               <span class="text-text-heading text-sm font-semibold">{{ formatCount(calls) }}</span>
               <span class="text-text-secondary text-2xs">
@@ -78,16 +78,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 <script setup lang="ts">
 import { useI18nTyped, raw, type I18nText } from "@/types/i18n";
-import { deviation, type Matrix } from "./curatorBalance";
+import { canScore, deviation, type Matrix } from "./curatorBalance";
 import { podColorToken, formatShare } from "./podColors";
 
-const props = defineProps<{ matrix: Matrix }>();
+const props = defineProps<{ matrix: Matrix; palette?: string[] }>();
 
 const { t } = useI18nTyped();
 
 const formatCount = (n: number): I18nText => raw(Math.round(n).toLocaleString());
 
-// Colour carries the one signal: how far a share strays from an even split.
 const cellStyle = (share: number) => {
   const bad = Math.round(deviation(share, props.matrix.pods.length) * 100);
   const tone = `color-mix(in oklab, var(--color-status-negative) ${bad}%, var(--color-status-positive))`;

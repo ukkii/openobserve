@@ -24,14 +24,23 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         :data-test="`curator-balance-strip-${proto}-summary`"
       >
         {{
-          t("curatorBalance.stripSummary", {
-            starved: strip.starvedMinutes,
-            minutes: strip.minutes,
-            top: formatShare(strip.avgTopShare),
-          })
+          strip.scoredMinutes
+            ? t("curatorBalance.stripSummary", {
+                starved: strip.starvedMinutes,
+                minutes: strip.scoredMinutes,
+                top: formatShare(strip.avgTopShare),
+              })
+            : t("curatorBalance.insufficient")
         }}
       </span>
     </div>
+    <p
+      v-if="strip?.incompleteMinutes"
+      class="text-text-secondary text-xs"
+      :data-test="`curator-balance-strip-${proto}-missing`"
+    >
+      {{ t("curatorBalance.missing", { count: strip.incompleteMinutes }, strip.incompleteMinutes) }}
+    </p>
     <OSkeleton v-if="loading" variant="button" class="h-36 w-full" />
     <p
       v-else-if="!strip || !strip.minutes"
@@ -52,6 +61,7 @@ import { useStore } from "vuex";
 import { format } from "date-fns";
 import { useI18nTyped, raw, type I18nText } from "@/types/i18n";
 import OSkeleton from "@/lib/feedback/Skeleton/OSkeleton.vue";
+import { escapeHtml } from "@/utils/html";
 import { chartColor } from "@/utils/chartTheme";
 import { podColorToken, formatShare } from "./podColors";
 import type { Proto, Strip } from "./curatorBalance";
@@ -64,6 +74,7 @@ const props = defineProps<{
   proto: Proto;
   title: I18nText;
   strip: Strip | null;
+  palette: string[];
   loading: boolean;
 }>();
 
@@ -93,7 +104,7 @@ const chartOptions = computed(() => {
     type: "bar",
     stack: "share",
     barCategoryGap: "10%",
-    color: chartColor(podColorToken(i)),
+    color: chartColor(podColorToken(props.palette.indexOf(pod))),
     data: strip.columns.map((c, k) => (totals[k] ? (c.counts[i] / totals[k]) * 100 : 0)),
     ...(i === 0
       ? {
@@ -127,14 +138,14 @@ const chartOptions = computed(() => {
     tooltip: {
       trigger: "axis",
       axisPointer: { type: "shadow" },
-      formatter: (params: any[]) => {
+      formatter: (params: { dataIndex: number }[]) => {
         const k = params[0]?.dataIndex ?? 0;
         const column = strip.columns[k];
         const head = format(new Date(column.ts / 1000), "MM-dd HH:mm");
         const until = format(new Date((column.ts + span) / 1000), "HH:mm");
         const lines = strip.pods.map(
           (pod, i) =>
-            `${pod}: ${column.counts[i].toLocaleString()} · ${formatShare(totals[k] ? column.counts[i] / totals[k] : 0)}`,
+            `${escapeHtml(pod)}: ${column.counts[i].toLocaleString()} · ${formatShare(totals[k] ? column.counts[i] / totals[k] : 0)}`,
         );
         if (column.starvedMinutes) {
           lines.push(

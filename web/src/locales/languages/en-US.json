@@ -1940,7 +1940,8 @@
     "trialFlyoutNote": "Your trial has ended. Pages with a lock need a plan.",
     "linkedAccounts": "Linked accounts",
     "fleet": "Fleet management",
-    "curatorBalance": "Curator balance"
+    "providerHealth": "Provider health",
+    "curatorBalance": "Traffic balance"
   },
   "profiles": {
     "title": "Profiles",
@@ -9755,6 +9756,17 @@
     "dashboardTitle": "Dashboards",
     "tabAiAssistant": "O2 Assistant",
     "tabOverview": "Overview",
+    "health": {
+      "tab": "System health",
+      "scope": "Server spans in default · 15 min · errors by span status",
+      "failed": "Couldn't load the full service snapshot",
+      "empty": "No server spans in default in the past 15 minutes",
+      "affected": "Services with errors",
+      "truncated": "Showing the 500 services with the most errors. Totals cover only these services.",
+      "expand": "Expand service",
+      "restore": "Restore panel",
+      "balance": "Traffic balance · last 15 min"
+    },
     "tabUsage": "Usage",
     "removeHomeDashboard": "Remove home dashboard",
     "subtitle": "Your observability workspace at a glance",
@@ -12682,6 +12694,10 @@
         "rumfunnel": {
           "label": "Alert me",
           "toast": "Imported from Product Analytics: \"{sourceLabel}\""
+        },
+        "traceendpoint": {
+          "label": "Alert me",
+          "toast": "Imported from Traces: \"{sourceLabel}\""
         }
       },
       "warnings": {
@@ -16211,6 +16227,23 @@
       "loadingPage": "Loading page {page}",
       "pageFailed": "Couldn't load page {page}",
       "pageEmpty": "Page {page} has no results"
+    },
+    "problemEndpoints": {
+      "unsupported": "This stream lacks the span fields needed to identify endpoints",
+      "truncated": "Only the first {limit} endpoints are shown and searched.",
+      "tabLabel": "Problems",
+      "searchPlaceholder": "Search service or endpoint",
+      "slowFrom": "Slow from p95",
+      "loadFailed": "Could not load problem endpoints",
+      "actions": "Endpoint actions",
+      "viewFailed": "View failed requests",
+      "viewSlow": "View requests slower than p95",
+      "alertOnErrors": "Alert on errors",
+      "alertOnLatency": "Alert on p95 latency",
+      "noMatches": "No endpoint matches the search",
+      "allClear": "No endpoint failed or ran slow in this time range",
+      "service": "Service",
+      "endpoint": "Endpoint"
     }
   },
   "aiToolset": {
@@ -29355,30 +29388,49 @@
     "deletedQuery": "Deleted {query}",
     "undo": "Undo"
   },
+  "providerHealth": {
+    "subtitle": "HTTP client spans from pr-* services, including gateway latency",
+    "window15m": "15 min",
+    "window1h": "1 h",
+    "search": "Search providers",
+    "provider": "Provider",
+    "calls": "Calls",
+    "timeouts": "Timeouts",
+    "noStatus": "Other errors without status",
+    "other4xx": "Other 4xx",
+    "failed": "Could not load provider data",
+    "empty": "No provider HTTP calls in this time range"
+  },
   "curatorBalance": {
-    "title": "{service} traffic balance",
-    "subtitle": "{replicas} replica in the StatefulSet, {pods} pods seen in traces | {replicas} replicas in the StatefulSet, {pods} pods seen in traces",
+    "subtitle": "Replicas in matching workloads · max {replicas} · pods in traces {pods}",
     "subtitlePods": "{pods} pod seen in traces | {pods} pods seen in traces",
     "window15m": "15 min",
     "window1h": "1 h",
     "window6h": "6 h",
     "window24h": "24 h",
     "window3d": "3 days",
-    "matrixTitle": "gRPC calls: client pod × curator pod",
-    "matrixHint": "Each row is one client pod. An even row splits equally across the curator pods; colour shows how far a cell strays from that.",
+    "matrixTitle": "Matched gRPC calls by client and server pod",
+    "matrixHint": "Only calls with both pod names and a matching parent span are included. Rows without enough data are uncoloured.",
     "matrixProgress": "Counting the matrix: {done} of {total} hours",
-    "perPodTotal": "Per curator pod",
+    "perPodTotal": "Total per server pod",
     "scaleEven": "Even share",
     "scaleSkewed": "Skewed either way",
     "sharesTitle": "Pod shares per minute",
     "sharesHint": "Each column is 100% of the requests in one minute.",
     "sharesHintFolded": "Each column is 100% of the requests in {minutes} minutes.",
-    "stripSummary": "Starved minutes: {starved} of {minutes} · busiest pod's mean share {top}",
-    "starved": "Starved minute",
-    "starvedMinutes": "{count} starved minute | {count} starved minutes",
-    "starvedLegend": "Starved minute: one pod got under a tenth of the busiest",
+    "stripSummary": "Skewed minutes · {starved} of {minutes} scored · mean busiest share {top}",
+    "starved": "Skewed minute",
+    "starvedMinutes": "{count} skewed minute | {count} skewed minutes",
+    "starvedLegend": "One pod received less than a tenth of the busiest. Scoring requires all observed pods, at least two, with 10 calls per pod on average.",
     "evenLegend": "Dashed lines mark an even split",
-    "noTraffic": "No curator traffic in this window",
-    "loadFailed": "Couldn't load the curator traffic"
+    "noTraffic": "No server spans with pod names for this protocol",
+    "loadFailed": "Could not load complete traffic data",
+    "service": "Service",
+    "listFailed": "Could not load the service list",
+    "other": "Other or unknown",
+    "noMatches": "No matching gRPC client and server pod pairs in this window",
+    "noGrpc": "No gRPC server spans with pod names in this window",
+    "insufficient": "Insufficient data to score traffic balance",
+    "missing": "{count} minute with missing pod observations | {count} minutes with missing pod observations"
   }
 }

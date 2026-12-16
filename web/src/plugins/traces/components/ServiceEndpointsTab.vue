@@ -25,7 +25,22 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         data-test="service-endpoints-tab-search"
       />
     </div>
-    <div class="svc-panel-table overflow-hidden" data-test="service-endpoints-tab-table">
+    <OEmptyState
+      v-if="failed"
+      size="block"
+      preset="load-error"
+      data-test="service-endpoints-tab-error"
+      @action="retry"
+    />
+    <OEmptyState
+      v-else-if="schema.isSuccess.value && !sql"
+      size="block"
+      :title="t('traces.problemEndpoints.unsupported')"
+      :action-label="t('common.retry')"
+      data-test="service-endpoints-tab-unsupported"
+      @action="retry"
+    />
+    <div v-else class="svc-panel-table overflow-hidden" data-test="service-endpoints-tab-table">
       <OTable
         :columns="columns"
         :data="visibleRows"
@@ -33,7 +48,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         sort-by="totalTime"
         sort-order="desc"
         :loading="loading"
-        :loading-reset-key="nodeKey"
+        :loading-reset-key="`${org}:${nodeKey}:${stream}:${startTime}:${endTime}`"
         :default-columns="false"
         :row-height="38"
         :show-global-filter="false"
@@ -41,6 +56,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         pagination="none"
         @row-click="(row: EndpointRow) => openTraces(row)"
       >
+        <template v-if="truncated" #subheader>
+          <div
+            class="text-text-secondary px-page-edge py-1 text-xs"
+            data-test="service-endpoints-tab-limit"
+          >
+            {{ t("traces.problemEndpoints.truncated", { limit: ENDPOINTS_LIMIT }) }}
+          </div>
+        </template>
         <template #cell-totalTime="{ row }">
           <ServiceCatalogBarCell
             :value="row.totalTime"
@@ -96,26 +119,30 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useQuery } from "@tanstack/vue-query";
-import { useStore } from "vuex";
+import { useOrgId } from "@/composables/query/useOrgId";
 import OTable from "@/lib/core/Table/OTable.vue";
 import type { OTableColumnDef } from "@/lib/core/Table/OTable.types";
 import OButton from "@/lib/core/Button/OButton.vue";
 import OIcon from "@/lib/core/Icon/OIcon.vue";
 import OTooltip from "@/lib/overlay/Tooltip/OTooltip.vue";
 import OSearchInput from "@/lib/forms/SearchInput/OSearchInput.vue";
-import useStreams from "@/composables/useStreams";
-import { serviceEndpointsQuery } from "@/services/traces_endpoints.queries";
+
+import OEmptyState from "@/lib/core/EmptyState/OEmptyState.vue";
+import { serviceEndpointsQuery, endpointSchemaQuery } from "@/services/traces_endpoints.queries";
 import { raw, useI18nTyped, type I18nText } from "@/types/i18n";
 import ServiceCatalogBarCell from "./ServiceCatalogBarCell.vue";
 import {
   buildServiceEndpointsSql,
+  ENDPOINTS_LIMIT,
+  failedSpanCondition,
   formatErrorRate,
   formatRequestCount,
   formatSpanLatency,
   formatTotalTime,
   type EndpointRow,
+  type EndpointDrilldown,
 } from "../serviceEndpoints";
 
 const props = defineProps<{
@@ -127,58 +154,33 @@ const props = defineProps<{
   nodeKey?: string;
 }>();
 
-const emit = defineEmits<{
-  "view-traces": [
-    params: {
-      endpoint: string;
-      fromDatadog: boolean;
-      errorsOnly: boolean;
-      minDurationMicros?: number;
-    },
-  ];
-}>();
+const emit = defineEmits<{ "view-traces": [params: EndpointDrilldown] }>();
 
 const PERCENTILES = ["p99", "p95", "p75"] as const;
 
 const { t } = useI18nTyped();
-const store = useStore();
-const { getStream } = useStreams(t);
+const org = useOrgId();
 
 const search = ref("");
-const fields = ref<Set<string> | null>(null);
-
-watch(
-  () => props.stream,
-  async (stream) => {
-    fields.value = null;
-    try {
-      const res = await getStream(stream, "traces", true);
-      fields.value = new Set((res?.schema ?? []).map((f: { name: string }) => f.name));
-    } catch {
-      fields.value = new Set();
-    }
-  },
-  { immediate: true },
-);
-
+const schema = useQuery(computed(() => endpointSchemaQuery(org.value, props.stream)));
+const fields = schema.data;
 const sql = computed(() =>
   fields.value ? buildServiceEndpointsSql(props.stream, props.serviceFilter, fields.value) : null,
 );
 
 const query = useQuery(
   computed(() => ({
-    ...serviceEndpointsQuery(
-      store.state.selectedOrganization.identifier,
-      sql.value ?? "",
-      props.startTime,
-      props.endTime,
-    ),
-    enabled: !!sql.value,
+    ...serviceEndpointsQuery(org.value, sql.value ?? "", props.startTime, props.endTime),
+    enabled: !!sql.value && !schema.isError.value,
   })),
 );
 
-const loading = computed(() => fields.value === null || (!!sql.value && query.isPending.value));
-const rows = computed<EndpointRow[]>(() => (sql.value ? (query.data.value ?? []) : []));
+const loading = computed(() => schema.isPending.value || query.isPending.value);
+const failed = computed(() => schema.isError.value || (!!sql.value && query.isError.value));
+const truncated = computed(() => (query.data.value?.length ?? 0) > ENDPOINTS_LIMIT);
+const rows = computed(() =>
+  sql.value && !failed.value ? (query.data.value ?? []).slice(0, ENDPOINTS_LIMIT) : [],
+);
 
 const visibleRows = computed(() => {
   const needle = search.value.trim().toLowerCase();
@@ -223,12 +225,21 @@ function metricColumn(
   return { id, accessorKey: id, header, size, sortable: true, meta: { align: "right" } };
 }
 
+function retry() {
+  if (schema.isError.value || !sql.value) void schema.refetch();
+  else void query.refetch();
+}
+
 function openTraces(row: EndpointRow, columnId?: string) {
   const isLatency = columnId === "p99" || columnId === "p95" || columnId === "p75";
+  const errorsOnly = columnId === "errors" || columnId === "errorRate";
   emit("view-traces", {
-    endpoint: row.endpoint,
-    fromDatadog: row.fromDatadog,
-    errorsOnly: columnId === "errors" || columnId === "errorRate",
+    serverEndpoint: {
+      name: row.endpoint,
+      hasDatadogResource: !!fields.value?.has("datadog_resource"),
+    },
+    errorsOnly,
+    errorCondition: errorsOnly && fields.value ? failedSpanCondition(fields.value) : undefined,
     minDurationMicros: isLatency ? row[columnId] : undefined,
   });
 }

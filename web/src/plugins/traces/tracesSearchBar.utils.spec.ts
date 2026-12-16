@@ -302,34 +302,34 @@ describe("tracesToolbarLayout", () => {
 
   it.each([
     [1200, "full"],
-    [739, "full"],
-    [738, "compactButtons"],
-    [642, "compactButtons"],
-    [641, "iconToggle"],
-    [370, "iconToggle"],
-    [369, "resetInMenu"],
+    [845, "full"],
+    [844, "compactButtons"],
+    [748, "compactButtons"],
+    [747, "iconToggle"],
+    [406, "iconToggle"],
+    [405, "resetInMenu"],
     [0, "resetInMenu"],
   ])("at %i px picks the %s stage", (available, stage) => {
     expect(layout(available).stage).toBe(stage);
   });
 
   it("drops button labels before the view toggle labels", () => {
-    expect(layout(700).stage).toBe("compactButtons");
+    expect(layout(800).stage).toBe("compactButtons");
   });
 
   it("shrinks labels before a pinned group falls back into More", () => {
-    expect(layout(800).stage).toBe("full");
-    expect(layout(800, { pinnedWidth: 150 }).stage).toBe("compactButtons");
+    expect(layout(900).stage).toBe("full");
+    expect(layout(900, { pinnedWidth: 150 }).stage).toBe("compactButtons");
   });
 
   it("keeps the toggle icon-only, not Reset in More, while the base items still fit", () => {
-    const result = layout(400, { pinnedWidth: 171 });
+    const result = layout(440, { pinnedWidth: 171 });
     expect(result.stage).toBe("iconToggle");
-    expect(result.pinnedBudget).toBe(400 - 310);
+    expect(result.pinnedBudget).toBe(440 - 346);
   });
 
   it("uses the narrower toggle when Service Graph is hidden", () => {
-    expect(layout(650, { serviceGraph: false }).stage).toBe("full");
+    expect(layout(730, { serviceGraph: false }).stage).toBe("full");
   });
 
   it("never reaches Reset in More on a mode without Reset", () => {

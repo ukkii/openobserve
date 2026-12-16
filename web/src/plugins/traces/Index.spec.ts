@@ -787,6 +787,29 @@ describe("Index.vue (Main Traces Page)", () => {
       });
     });
 
+    it.each(["GET /cart", undefined])(
+      "keeps status-only errors for operation and chart handoffs (%s)",
+      async (operationName) => {
+        routerCurrentRouteSpy.mockReturnValue({
+          value: { query: { tab: "service-graph" }, name: "traces", path: "/traces" },
+        } as typeof router.currentRoute);
+        wrapper = mountIndex();
+        await flushPromises();
+        mockGetStream.mockResolvedValue({ schema: [{ name: "http_status_code" }] });
+        const payload = {
+          serviceName: "cart-service",
+          operationName,
+          mode: "spans",
+          stream: "default",
+          errorsOnly: true,
+        };
+        await wrapper.getComponent({ name: "service-graph" }).vm.$emit("view-traces", payload);
+        await flushPromises();
+        expect(mockSearchObj.data.editorValue).toBe(buildViewTracesFilter(payload));
+        expect(mockSearchObj.data.editorValue).not.toContain("http_status_code");
+      },
+    );
+
     it("should hydrate the handoff ?filter= into the editor on mount", async () => {
       routerCurrentRouteSpy.mockReturnValue({
         value: {
@@ -1132,6 +1155,7 @@ describe("Index.vue (Main Traces Page)", () => {
           },
         },
       });
+      await vi.waitFor(() => expect(mockSearchObj.loadingStream).toBe(false));
       await flushPromises();
       // SearchResult is not rendered before a search has run, so its ref is set the way the drill-down test does.
       wrapper.vm.searchResultRef = {
@@ -1282,14 +1306,19 @@ describe("Index.vue (Main Traces Page)", () => {
 
     it("keeps the entry on a page fetch after an unsearched filter edit, as the page keeps page 1's filter", async () => {
       await mountPage();
+      mockFetchQueryDataWithHttpStream.mockClear();
       filters.set("heatmap", heatmapEntry());
+      wrapper.vm.searchData();
+      await flushPromises();
       mockSearchObj.data.editorValue = `${composed} and service_name = 'b'`;
+      mockSearchObj.data.resultGrid.currentPage = 1;
 
-      wrapper.vm.getQueryData(true);
+      await wrapper.vm.getQueryData(true);
       await flushPromises();
 
       expect([...filters.keys()]).toEqual(["heatmap"]);
       expect(mockClearOriginalTimeRange).not.toHaveBeenCalled();
+      expect(mockFetchQueryDataWithHttpStream).toHaveBeenCalledTimes(2);
     });
 
     it("sorts an unsearched manual-mode box over its own window and keeps it", async () => {

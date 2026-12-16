@@ -50,6 +50,9 @@ vi.mock("@/components/ingestion/FirstDataPanel.vue", async () => {
 vi.mock("@/views/OverviewTab.vue", () => ({
   default: { name: "OverviewTab", template: '<div data-test="overview-tab-stub" />' },
 }));
+vi.mock("@/views/SystemHealthTab.vue", () => ({
+  default: { name: "SystemHealthTab", template: '<div data-test="system-health" />' },
+}));
 vi.mock("@/views/UsageTab.vue", () => ({
   default: { name: "UsageTab", template: '<div data-test="usage-tab-stub" />' },
 }));
@@ -112,6 +115,16 @@ describe("HomeView", () => {
 
   describe("with the empty-data flag off", () => {
     beforeEach(() => setFlag(false));
+
+    it("opens service health by default for OSS and retains Usage", async () => {
+      config.isEnterprise = "false";
+      wrapper = mountHome();
+      expect(has("system-health")).toBe(true);
+      expect(has("home-tab-overview")).toBe(false);
+      await wrapper.get('[data-test="home-tab-usage"]').trigger("mousedown", { button: 0 });
+      await flushPromises();
+      expect(has("usage-tab-stub")).toBe(true);
+    });
 
     it("should render Overview as at BASE with no first-data panel around it", () => {
       wrapper = mountHome();

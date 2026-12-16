@@ -76,6 +76,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
               <template #icon-left><OIcon name="menu-book" size="sm" class="shrink-0" /></template>
               <span v-if="!toolbarToggleIconOnly">{{ t("traces.servicesCatalog.tabLabel") }}</span>
             </OToggleGroupItem>
+            <OToggleGroupItem
+              data-test="traces-search-mode-problem-endpoints-btn"
+              value="problem-endpoints"
+              size="sm"
+              :tooltip="toolbarToggleIconOnly ? t('traces.problemEndpoints.tabLabel') : undefined"
+            >
+              <template #icon-left><OIcon name="warning" size="sm" class="shrink-0" /></template>
+              <span v-if="!toolbarToggleIconOnly">{{ t("traces.problemEndpoints.tabLabel") }}</span>
+            </OToggleGroupItem>
           </OToggleGroup>
 
           <OButton
@@ -94,12 +103,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           </OButton>
 
           <!-- Show search controls only when not on Service Graph or Services Catalog -->
-          <template
-            v-if="
-              searchObj.meta.searchMode !== 'service-graph' &&
-              searchObj.meta.searchMode !== 'services-catalog'
-            "
-          >
+          <template v-if="!isTraceOverviewMode(searchObj.meta.searchMode)">
             <OButton
               v-if="!toolbarMoveResetToMenu"
               data-test="traces-search-bar-reset-filters-btn"
@@ -291,10 +295,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         class="flex flex-shrink-0 items-center max-lg:w-full max-lg:justify-end"
       >
         <div
-          v-if="
-            searchObj.meta.searchMode !== 'service-graph' &&
-            searchObj.meta.searchMode !== 'services-catalog'
-          "
+          v-if="!isTraceOverviewMode(searchObj.meta.searchMode)"
           class="flex items-center gap-1.5 max-lg:w-full max-lg:flex-wrap max-lg:justify-end max-lg:gap-y-1"
         >
           <OPageHeaderStatus />
@@ -496,7 +497,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         </div>
 
         <!-- Services Catalog right toolbar: DateTime, Refresh -->
-        <div v-if="searchObj.meta.searchMode === 'services-catalog'" class="ms-auto">
+        <div
+          v-if="
+            searchObj.meta.searchMode === 'services-catalog' ||
+            searchObj.meta.searchMode === 'problem-endpoints'
+          "
+          class="ms-auto"
+        >
           <div class="flex items-center gap-2">
             <OPageHeaderStatus />
             <DateTime
@@ -520,11 +527,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
       <!-- /toolbarRightRef wrapper -->
     </div>
     <div
-      v-if="
-        searchObj.meta.searchMode !== 'service-graph' &&
-        searchObj.meta.searchMode !== 'services-catalog' &&
-        searchObj.meta.showQuery
-      "
+      v-if="!isTraceOverviewMode(searchObj.meta.searchMode) && searchObj.meta.showQuery"
       class="border-border-default flex min-h-0 flex-1 border-b"
     >
       <div
@@ -612,6 +615,7 @@ import {
 } from "vue";
 import { useQueryPlaceholder } from "@/components/logs/useQueryPlaceholder";
 import { useI18nTyped } from "@/types/i18n";
+import { isTraceOverviewMode } from "@/ts/interfaces/traces/trace.types";
 import { useRouter } from "vue-router";
 import { useStore } from "vuex";
 
@@ -1379,11 +1383,7 @@ export default defineComponent({
     const { lgUp } = useBreakpoint();
     const { isPinned, togglePin } = useToolbarPins("traces");
 
-    const isSearchMode = computed(
-      () =>
-        searchObj.meta.searchMode !== "service-graph" &&
-        searchObj.meta.searchMode !== "services-catalog",
-    );
+    const isSearchMode = computed(() => !isTraceOverviewMode(searchObj.meta.searchMode));
 
     const metricsPinned = computed(() => isSearchMode.value && isPinned("histogram"));
     const savedViewsPinned = computed(() => isSearchMode.value && isPinned("savedViews"));
@@ -1450,6 +1450,7 @@ export default defineComponent({
       router,
       store,
       searchObj,
+      isTraceOverviewMode,
       queryEditorRef,
       onQueryEditorFocus,
       onQueryEditorBlur,

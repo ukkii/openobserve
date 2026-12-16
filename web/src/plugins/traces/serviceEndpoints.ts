@@ -13,15 +13,17 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-/** OTLP SpanKind SERVER: the span a service opens when a request enters it. */
+import { sqlLiteral } from "@/utils/query/sqlFilterBuilder";
+
 export const SERVER_SPAN_KIND = "2";
 
 export const ENDPOINTS_LIMIT = 500;
 
+/** Status-code fields that mark a failed request; Go SDKs write the semconv name, older SDKs the legacy one. */
+const HTTP_STATUS_FIELDS = ["http_response_status_code", "http_status_code"] as const;
+
 export interface EndpointRow {
   endpoint: string;
-  /** The name came from `datadog_resource`, so traces must be filtered on that field. */
-  fromDatadog: boolean;
   requests: number;
   totalTime: number;
   errors: number;
@@ -31,30 +33,96 @@ export interface EndpointRow {
   p75: number;
 }
 
-/** Null when the stream cannot tell server spans apart. */
+export interface ProblemEndpointRow {
+  service: string;
+  endpoint: string;
+  requests: number;
+  errors: number;
+  errorRate: number;
+  p95: number;
+}
+
+/** A span counts as failed when its status is ERROR or it answered HTTP 5xx; only fields the stream has are referenced. */
+export function failedSpanCondition(fields: ReadonlySet<string>): string {
+  const parts = ["span_status = 'ERROR'"];
+  for (const field of HTTP_STATUS_FIELDS) {
+    if (fields.has(field)) parts.push(`try_cast(${field} AS INT) >= 500`);
+  }
+  return parts.length === 1 ? parts[0] : `(${parts.join(" OR ")})`;
+}
+
+export interface ServerEndpoint {
+  name: string;
+  hasDatadogResource: boolean;
+}
+
+export interface EndpointDrilldown {
+  serverEndpoint: ServerEndpoint;
+  errorsOnly: boolean;
+  errorCondition?: string;
+  minDurationMicros?: number;
+}
+
+function endpointName(hasDatadogResource: boolean): string {
+  return hasDatadogResource ? "coalesce(datadog_resource, operation_name)" : "operation_name";
+}
+
+export function serverEndpointCondition(endpoint: ServerEndpoint): string {
+  return `span_kind = '${SERVER_SPAN_KIND}' AND ${endpointName(endpoint.hasDatadogResource)} = ${sqlLiteral(endpoint.name)}`;
+}
+
+function supportsEndpoints(fields: ReadonlySet<string>): boolean {
+  return ["span_kind", "service_name", "operation_name", "span_status", "duration"].every((field) =>
+    fields.has(field),
+  );
+}
+
 export function buildServiceEndpointsSql(
   stream: string,
   serviceFilter: string,
   fields: ReadonlySet<string>,
 ): string | null {
-  if (!fields.has("span_kind")) return null;
-  const hasDatadog = fields.has("datadog_resource");
-  // dd-trace names every web span "web.request"; the route lives in datadog_resource
-  const name = hasDatadog ? "coalesce(datadog_resource, operation_name)" : "operation_name";
-  const failed = fields.has("http_status_code")
-    ? "span_status = 'ERROR' OR try_cast(http_status_code AS INT) >= 500"
-    : "span_status = 'ERROR'";
-  const fromDatadog = hasDatadog
-    ? "max(CASE WHEN datadog_resource IS NOT NULL THEN 1 ELSE 0 END)"
-    : "0";
+  if (!supportsEndpoints(fields)) return null;
   return (
-    `SELECT ${name} AS endpoint, count(*) AS requests, sum(duration) AS total_time, ` +
-    `count(*) FILTER (WHERE ${failed}) AS errors, ` +
+    `SELECT ${endpointName(fields.has("datadog_resource"))} AS endpoint, count(*) AS requests, sum(duration) AS total_time, ` +
+    `count(*) FILTER (WHERE ${failedSpanCondition(fields)}) AS errors, ` +
     `approx_percentile_cont(duration, 0.99) AS p99, approx_percentile_cont(duration, 0.95) AS p95, ` +
-    `approx_percentile_cont(duration, 0.75) AS p75, ${fromDatadog} AS from_datadog ` +
+    `approx_percentile_cont(duration, 0.75) AS p75 ` +
     `FROM "${stream}" WHERE ${serviceFilter} AND span_kind = '${SERVER_SPAN_KIND}' ` +
     `GROUP BY endpoint ORDER BY total_time DESC`
   );
+}
+
+export function buildProblemEndpointsSql(
+  stream: string,
+  fields: ReadonlySet<string>,
+  slowUs: number,
+): string | null {
+  if (!supportsEndpoints(fields)) return null;
+  const failed = `count(*) FILTER (WHERE ${failedSpanCondition(fields)})`;
+  const p95 = "approx_percentile_cont(duration, 0.95)";
+  return (
+    `SELECT service_name AS service, ${endpointName(fields.has("datadog_resource"))} AS endpoint, count(*) AS requests, ` +
+    `${failed} AS errors, ${p95} AS p95 ` +
+    `FROM "${stream}" WHERE span_kind = '${SERVER_SPAN_KIND}' ` +
+    `GROUP BY service_name, endpoint HAVING ${failed} > 0 OR ${p95} >= ${Math.round(slowUs)} ` +
+    `ORDER BY errors DESC, p95 DESC`
+  );
+}
+
+export function toProblemEndpointRows(hits: Record<string, unknown>[]): ProblemEndpointRow[] {
+  return hits.map((hit) => {
+    const requests = Number(hit.requests) || 0;
+    const errors = Number(hit.errors) || 0;
+    return {
+      service: String(hit.service ?? ""),
+      endpoint: String(hit.endpoint ?? ""),
+      requests,
+      errors,
+      errorRate: requests ? errors / requests : 0,
+      p95: Number(hit.p95) || 0,
+    };
+  });
 }
 
 export function toEndpointRows(hits: Record<string, unknown>[]): EndpointRow[] {
@@ -63,7 +131,6 @@ export function toEndpointRows(hits: Record<string, unknown>[]): EndpointRow[] {
     const errors = Number(hit.errors) || 0;
     return {
       endpoint: String(hit.endpoint ?? ""),
-      fromDatadog: Number(hit.from_datadog) === 1,
       requests,
       totalTime: Number(hit.total_time) || 0,
       errors,

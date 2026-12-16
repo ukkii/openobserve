@@ -630,6 +630,13 @@ const useRoutes = () => {
       beforeEnter: routeGuard,
     },
     {
+      path: "infra/provider-health",
+      name: "providerHealth",
+      component: () => import("@/views/Infrastructure/providerHealth/ProviderHealthPage.vue"),
+      meta: { titleKey: "menu.providerHealth" },
+      beforeEnter: routeGuard,
+    },
+    {
       path: "infra/curator-balance",
       name: "curatorBalance",
       component: () => import("@/views/Infrastructure/curatorBalance/CuratorBalancePage.vue"),

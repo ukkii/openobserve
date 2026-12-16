@@ -27,19 +27,31 @@ vi.mock("@/services/search", async (importOriginal) => {
   return overlayServiceMock(await importOriginal(), { default: { search: vi.fn() } });
 });
 
-vi.mock("@/composables/useStreams", () => ({
-  default: vi.fn(() => ({ getStream: getStreamMock })),
+vi.mock("@/services/stream", () => ({
+  default: { schema: async () => ({ data: await getStreamMock() }) },
 }));
 
+const required = ["span_kind", "service_name", "operation_name", "span_status", "duration"].map(
+  (name) => ({ name }),
+);
 const hits = [
-  { endpoint: "MixerAPI.ValidateTicket", requests: 955, total_time: 213e6, errors: 0, p95: 985e3 },
+  {
+    endpoint: "MixerAPI.ValidateTicket",
+    requests: 955,
+    total_time: 213e6,
+    errors: 0,
+    p95: 985e3,
+    p75: 500e3,
+    p99: 1e6,
+  },
   {
     endpoint: "GET PageEventDetails",
     requests: 52300,
     total_time: 60_120e6,
     errors: 523,
     p95: 2.78e6,
-    from_datadog: 1,
+    p75: 1e6,
+    p99: 3e6,
   },
 ];
 
@@ -65,7 +77,7 @@ function mountTab() {
 describe("ServiceEndpointsTab", () => {
   beforeEach(() => {
     getStreamMock.mockResolvedValue({
-      schema: [{ name: "span_kind" }, { name: "datadog_resource" }],
+      schema: [...required, { name: "datadog_resource" }],
     });
     vi.mocked(searchService.search).mockReset();
     vi.mocked(searchService.search).mockResolvedValue({ data: { hits } } as any);
@@ -101,19 +113,44 @@ describe("ServiceEndpointsTab", () => {
     expect(text).not.toContain("GET PageEventDetails");
   });
 
-  it("opens traces with the field the endpoint name came from", async () => {
+  it("keeps server span scope and mixed instrument identity on slow traces", async () => {
     const wrapper = mountTab();
     await flushPromises();
     (wrapper.vm as any).$.setupState.openTraces(
-      { endpoint: "GET PageEventDetails", fromDatadog: true, p95: 7 },
+      { endpoint: "GET PageEventDetails", p95: 7 },
       "p95",
     );
     expect(wrapper.emitted("view-traces")?.[0][0]).toEqual({
-      endpoint: "GET PageEventDetails",
-      fromDatadog: true,
+      serverEndpoint: { name: "GET PageEventDetails", hasDatadogResource: true },
       errorsOnly: false,
       minDurationMicros: 7,
     });
+  });
+
+  it("carries the same server and error predicates into endpoint error searches", async () => {
+    getStreamMock.mockResolvedValue({
+      schema: [...required, { name: "http_status_code" }, { name: "unrelated" }],
+    });
+    const wrapper = mountTab();
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      $: { setupState: { openTraces: (row: (typeof hits)[number], column: string) => void } };
+    };
+    vm.$.setupState.openTraces(hits[1], "errorRate");
+    expect(wrapper.emitted("view-traces")?.[0][0]).toMatchObject({
+      errorsOnly: true,
+      serverEndpoint: { name: "GET PageEventDetails", hasDatadogResource: false },
+      errorCondition: "(span_status = 'ERROR' OR try_cast(http_status_code AS INT) >= 500)",
+    });
+  });
+  it("reports an incomplete service response instead of showing the service as empty", async () => {
+    vi.mocked(searchService.search).mockResolvedValueOnce({
+      data: { is_partial: true, hits },
+    } as Awaited<ReturnType<typeof searchService.search>>);
+    const wrapper = mountTab();
+    await flushPromises();
+    expect(wrapper.find('[data-test="service-endpoints-tab-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="service-endpoints-tab-empty"]').exists()).toBe(false);
   });
 
   it("does not query a stream without span kinds", async () => {
@@ -121,6 +158,6 @@ describe("ServiceEndpointsTab", () => {
     const wrapper = mountTab();
     await settle();
     expect(searchService.search).not.toHaveBeenCalled();
-    expect(wrapper.find('[data-test="service-endpoints-tab-empty"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="service-endpoints-tab-unsupported"]').exists()).toBe(true);
   });
 });

@@ -42,6 +42,11 @@ vi.mock("@/services/search", async (importOriginal) => {
 // ---------------------------------------------------------------------------
 // Mock stream service
 // ---------------------------------------------------------------------------
+vi.mock("@/services/service_streams", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/service_streams")>()),
+  correlate: vi.fn().mockResolvedValue({ data: null }),
+}));
+
 const mockStreamSchema = vi.fn().mockResolvedValue({ data: { schema: [] } });
 vi.mock("@/services/stream", async (importOriginal) => {
   const { overlayServiceMock } = await import("@/test/unit/helpers/mockService");
@@ -191,6 +196,7 @@ const mockGetStreams = vi.fn().mockResolvedValue({ list: [] });
 vi.mock("@/composables/useStreams", () => ({
   default: () => ({
     getStreams: mockGetStreams,
+    getStream: async () => ({ schema: [] }),
   }),
 }));
 
@@ -213,7 +219,9 @@ vi.mock("vue-router", async () => {
 // Import the component (must come after all vi.mock calls so hoisting applies)
 // ---------------------------------------------------------------------------
 import ServicesCatalog from "./ServicesCatalog.vue";
+import ServiceGraphNodeSidePanel from "./ServiceGraphNodeSidePanel.vue";
 import config from "@/aws-exports";
+import { correlate as correlateStreams } from "@/services/service_streams";
 
 // ---------------------------------------------------------------------------
 // Mock store
@@ -410,7 +418,7 @@ function mountServicesCatalog(
         },
         ServiceGraphNodeSidePanel: {
           template: '<div data-test="services-catalog-node-side-panel" />',
-          props: ["selectedNode", "graphData", "timeRange", "visible", "streamFilter"],
+          props: ["selectedNode", "graphData", "timeRange", "visible", "streamFilter", "summary"],
           emits: ["close", "view-traces"],
         },
         OIcon: false,
@@ -3085,55 +3093,215 @@ describe("ServicesCatalog", () => {
       vi.useRealTimers();
     });
 
-    const mockOneService = () => {
-      mockFetchQueryDataWithHttpStream.mockImplementation((_req: any, callbacks: any) => {
-        callbacks?.data?.(null, {
+    const mockOneService = (metadata = {}, errors: number | null = 0) => {
+      mockFetchQueryDataWithHttpStream.mockImplementation((_req, callbacks) => {
+        callbacks.data(null, { type: "search_response_metadata", content: { results: metadata } });
+        callbacks.data(null, {
           type: "search_response_hits",
           content: {
             results: {
-              hits: [{ service_name: "email-service", _is_real_service: 1, total_requests: 1 }],
+              hits: [
+                {
+                  service_name: "email-service",
+                  _is_real_service: 1,
+                  total_requests: 1,
+                  error_count: errors,
+                },
+              ],
             },
           },
         });
-        callbacks?.complete?.(null, {});
+        callbacks.complete(null, {});
       });
     };
 
-    it("resolves a relative range against the time the panel opens", async () => {
-      mockOneService();
-      wrapper = mountServicesCatalog();
+    const openServicePanel = async () => {
+      mockOneService({}, 1);
+      wrapper = mountServicesCatalog({
+        stubs: {
+          ServiceGraphNodeSidePanel: false,
+          ODrawer: {
+            name: "ODrawer",
+            props: ["width"],
+            template: '<div><slot name="header"/><slot name="header-right"/><slot/></div>',
+          },
+          RenderDashboardCharts: true,
+          OTabPanels: true,
+          OTabs: true,
+        },
+      });
       await flushPromises();
-      const openedAt = Date.UTC(2026, 0, 1, 12);
-      vi.setSystemTime(openedAt);
-
       wrapper.vm.handleRowClick(wrapper.vm.services[0]);
       await flushPromises();
+      expect(wrapper.get('[data-test="service-health-badge"]').text()).toBe("Critical");
+    };
 
-      const panel = wrapper.findComponent('[data-test="services-catalog-node-side-panel"]');
-      expect(panel.props("timeRange")).toEqual({
-        startTime: (openedAt - 15 * 60 * 1000) * 1000,
-        endTime: openedAt * 1000,
-      });
+    const expectUnknownHealth = () => {
+      expect(wrapper.find('[data-test="service-summary"]').exists()).toBe(false);
+      expect(wrapper.get('[data-test="service-health-badge"]').text()).toBe("Unknown");
+    };
+
+    it.each([
+      { is_partial: true },
+      { function_error: ["partial"] },
+      { new_start_time: 1 },
+      { new_end_time: 2 },
+    ])("rejects a completed snapshot with incomplete metadata %j", async (metadata) => {
+      await openServicePanel();
+      mockOneService(metadata);
+      await wrapper.vm.loadServicesCatalog();
+      await flushPromises();
+      expectUnknownHealth();
+      mockOneService();
+      await wrapper.vm.loadServicesCatalog();
+      await flushPromises();
+      expect(wrapper.get('[data-test="service-health-badge"]').text()).toBe("Healthy");
     });
 
-    it("re-resolves when the panel opens again later", async () => {
+    it("does not interpret missing errors as zero", async () => {
+      await openServicePanel();
+      mockOneService({}, null);
+      await wrapper.vm.loadServicesCatalog();
+      await flushPromises();
+      expectUnknownHealth();
+    });
+
+    it("keeps Operations expanded while refreshing its data for the next interval", async () => {
+      const loadedAt = Date.UTC(2026, 0, 1, 12);
+      vi.setSystemTime(loadedAt);
+      await openServicePanel();
+      const panel = () => wrapper.getComponent(ServiceGraphNodeSidePanel);
+      await wrapper.get('[data-test="service-summary-expand"]').trigger("click");
+      panel().vm.onTabChange("operations");
+      await flushPromises();
+      const refreshedAt = loadedAt + 60000;
+      vi.setSystemTime(refreshedAt);
+      mockSearchFn.mockClear();
+      await wrapper.vm.loadServicesCatalog();
+      await flushPromises();
+      expect(panel().vm.activeTab).toBe("operations");
+      expect(wrapper.getComponent({ name: "ODrawer" }).props("width")).toBe(100);
+      expect(mockSearchFn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: {
+            query: expect.objectContaining({
+              sql: expect.stringContaining("operation_name"),
+              end_time: refreshedAt * 1000,
+            }),
+          },
+        }),
+      );
+    });
+
+    it("restores Metrics on OSS without requesting a span or calling Enterprise correlation", async () => {
+      await openServicePanel();
+      const panel = () => wrapper.getComponent(ServiceGraphNodeSidePanel);
+      mockSearchFn.mockClear();
+      panel().vm.onTabChange("metrics");
+      await flushPromises();
+      await wrapper.vm.loadServicesCatalog();
+      await flushPromises();
+      expect(panel().vm.activeTab).toBe("metrics");
+      expect(correlateStreams).not.toHaveBeenCalled();
+      expect(mockSearchFn).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: {
+            query: expect.objectContaining({ size: 1, sql: expect.stringContaining("SELECT *") }),
+          },
+        }),
+      );
+    });
+
+    it("leaves Enterprise service views unchanged", async () => {
+      try {
+        config.isEnterprise = "true";
+        mockOneService();
+        wrapper = mountServicesCatalog();
+        await flushPromises();
+        wrapper.vm.handleRowClick(wrapper.vm.services[0]);
+        await flushPromises();
+        expect(
+          wrapper.findComponent('[data-test="services-catalog-node-side-panel"]').props("summary"),
+        ).toBeUndefined();
+      } finally {
+        config.isEnterprise = "false";
+      }
+    });
+    it("pins OSS summaries and their evidence to each successful catalog snapshot", async () => {
+      const loadedAt = Date.UTC(2026, 0, 1, 12);
+      vi.setSystemTime(loadedAt);
       mockOneService();
       wrapper = mountServicesCatalog();
       await flushPromises();
-      const firstOpen = Date.UTC(2026, 0, 1, 12);
-      vi.setSystemTime(firstOpen);
+      const openedAt = loadedAt + 10 * 60 * 1000;
+      vi.setSystemTime(openedAt);
       wrapper.vm.handleRowClick(wrapper.vm.services[0]);
       await flushPromises();
-      wrapper.vm.handleCloseSidePanel();
+      const panel = () => wrapper.findComponent('[data-test="services-catalog-node-side-panel"]');
+      expect(panel().props("summary")).toMatchObject({ total_requests: 1, error_count: 0 });
+      expect(panel().props("timeRange")).toEqual({
+        startTime: (loadedAt - 15 * 60 * 1000) * 1000,
+        endTime: loadedAt * 1000,
+      });
+      await wrapper.vm.loadServicesCatalog();
       await flushPromises();
+      expect(panel().props("timeRange").endTime).toBe(openedAt * 1000);
+    });
 
-      const secondOpen = firstOpen + 10 * 60 * 1000;
-      vi.setSystemTime(secondOpen);
-      wrapper.vm.handleRowClick(wrapper.vm.services[0]);
+    it("never revives the previous stream summary after a failed refresh", async () => {
+      await openServicePanel();
+      mockFetchQueryDataWithHttpStream.mockImplementation((_req, cb) =>
+        cb.error(null, { type: "error" }),
+      );
+      mockSearchObj.data.stream.selectedStream = { label: "production", value: "production" };
       await flushPromises();
+      expectUnknownHealth();
+    });
 
-      const panel = wrapper.findComponent('[data-test="services-catalog-node-side-panel"]');
-      expect(panel.props("timeRange").endTime).toBe(secondOpen * 1000);
+    describe("without an OSS summary", () => {
+      beforeEach(() => {
+        config.isEnterprise = "true";
+      });
+      afterEach(() => {
+        config.isEnterprise = "false";
+      });
+      it("resolves a relative range against the time the panel opens", async () => {
+        mockOneService();
+        wrapper = mountServicesCatalog();
+        await flushPromises();
+        const openedAt = Date.UTC(2026, 0, 1, 12);
+        vi.setSystemTime(openedAt);
+
+        wrapper.vm.handleRowClick(wrapper.vm.services[0]);
+        await flushPromises();
+
+        const panel = wrapper.findComponent('[data-test="services-catalog-node-side-panel"]');
+        expect(panel.props("summary")).toBeUndefined();
+        expect(panel.props("timeRange")).toEqual({
+          startTime: (openedAt - 15 * 60 * 1000) * 1000,
+          endTime: openedAt * 1000,
+        });
+      });
+
+      it("re-resolves when the panel opens again later", async () => {
+        mockOneService();
+        wrapper = mountServicesCatalog();
+        await flushPromises();
+        const firstOpen = Date.UTC(2026, 0, 1, 12);
+        vi.setSystemTime(firstOpen);
+        wrapper.vm.handleRowClick(wrapper.vm.services[0]);
+        await flushPromises();
+        wrapper.vm.handleCloseSidePanel();
+        await flushPromises();
+
+        const secondOpen = firstOpen + 10 * 60 * 1000;
+        vi.setSystemTime(secondOpen);
+        wrapper.vm.handleRowClick(wrapper.vm.services[0]);
+        await flushPromises();
+
+        const panel = wrapper.findComponent('[data-test="services-catalog-node-side-panel"]');
+        expect(panel.props("timeRange").endTime).toBe(secondOpen * 1000);
+      });
     });
   });
 

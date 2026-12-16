@@ -13,6 +13,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import { serverEndpointCondition, type ServerEndpoint } from "./serviceEndpoints";
 import { escapeSingleQuotes } from "@/utils/zincutils";
 
 /**
@@ -25,11 +26,14 @@ export interface ViewTracesPayload {
   serviceType?: string;
   serviceSystem?: string | null;
   operationName?: string;
+  serverEndpoint?: ServerEndpoint;
   nodeName?: string;
   podName?: string;
   callerService?: string;
   resourceFilter?: { value?: string; field?: string; fields?: string[] };
   errorsOnly?: boolean;
+  /** What `errorsOnly` matches; the endpoints table's `failedSpanCondition`, so the traces it opens are the ones it counted. */
+  errorCondition?: string;
   minDurationMicros?: number;
   maxDurationMicros?: number;
   mode?: string;
@@ -63,6 +67,7 @@ export function buildViewTracesFilter(data: ViewTracesPayload): string {
     }
   }
 
+  if (data.serverEndpoint) filterQuery += ` AND ${serverEndpointCondition(data.serverEndpoint)}`;
   if (data.operationName) {
     filterQuery += ` AND operation_name = '${escapeSingleQuotes(data.operationName)}'`;
   }
@@ -88,7 +93,7 @@ export function buildViewTracesFilter(data: ViewTracesPayload): string {
     }
   }
   if (data.errorsOnly) {
-    filterQuery += ` AND span_status = 'ERROR'`;
+    filterQuery += ` AND ${data.errorCondition || "span_status = 'ERROR'"}`;
   }
   if (data.minDurationMicros && data.minDurationMicros > 0) {
     filterQuery += ` AND duration >= ${data.minDurationMicros}`;

@@ -2079,6 +2079,7 @@ describe("useRoutes (router.ts)", () => {
     it.each([
       ["infraHosts", "infra/hosts"],
       ["infraKubernetes", "infra/kubernetes"],
+      ["providerHealth", "infra/provider-health"],
       ["infraKubernetes2", "infra/kubernetes-2"],
     ])("registers %s at path %s", (name, path) => {
       const { homeChildRoutes } = useRoutes();
@@ -2087,7 +2088,7 @@ describe("useRoutes (router.ts)", () => {
       expect(route.path).toBe(path);
     });
 
-    it.each(["infraHosts", "infraKubernetes", "infraKubernetes2"])(
+    it.each(["infraHosts", "infraKubernetes", "infraKubernetes2", "providerHealth"])(
       "%s beforeEnter calls routeGuard",
       async (name) => {
         const { routeGuard } = await import("@/utils/zincutils");
@@ -2476,13 +2477,14 @@ describe("useRoutes (router.ts)", () => {
   // 23. Edge cases
   // =========================================================================
   describe("Edge Cases", () => {
-    it("should have exactly these 10 parentRoutes, the anonymous public pages included", () => {
+    it("should have exactly these 11 parentRoutes, the anonymous public pages included", () => {
       const { parentRoutes } = useRoutes();
       expect(parentRoutes.map((r: any) => r.path)).toEqual([
         "/login",
         "/signup",
         "/logout",
         "/cb",
+        "/google/cb",
         "/ai/public/:token",
         "/slack/oauth/callback",
         "/slack/link",

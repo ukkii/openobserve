@@ -132,6 +132,15 @@ export const ALERT_SOURCES: Record<string, AlertSourceDefinition> = {
     defaultThreshold: "count",
     showQueryPreview: true,
   },
+  traceendpoint: {
+    id: "traceendpoint",
+    labelKey: "alerts.prefill.sources.traceendpoint.label",
+    toastKey: "alerts.prefill.sources.traceendpoint.toast",
+    icon: "shield-alert-outline",
+    // The HAVING clause over one endpoint's aggregates is the whole condition.
+    defaultThreshold: "count",
+    showQueryPreview: true,
+  },
   rumfunnel: {
     id: "rumfunnel",
     labelKey: "alerts.prefill.sources.rumfunnel.label",

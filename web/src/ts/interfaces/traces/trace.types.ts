@@ -8,13 +8,15 @@ import { type Span, type SpanStatus } from "./span.types";
 /**
  * Search mode for the traces explorer
  */
-export type TraceSearchMode = "traces" | "spans" | "service-graph" | "services-catalog";
+export type TraceSearchMode =
+  "traces" | "spans" | "service-graph" | "services-catalog" | "problem-endpoints";
 
 export const TRACE_SEARCH_MODES: readonly TraceSearchMode[] = [
   "traces",
   "spans",
   "service-graph",
   "services-catalog",
+  "problem-endpoints",
 ];
 
 export const DEFAULT_TRACE_SEARCH_MODE: TraceSearchMode = "spans";
@@ -34,6 +36,10 @@ export type MetricsRangeFilter = {
   stream: string;
   searchMode: TraceSearchMode;
 };
+
+/** Modes that render their own panel instead of the traces/spans search results. */
+export const isTraceOverviewMode = (mode: unknown): boolean =>
+  mode === "service-graph" || mode === "services-catalog" || mode === "problem-endpoints";
 
 export const isTraceSearchMode = (value: unknown): value is TraceSearchMode =>
   typeof value === "string" && TRACE_SEARCH_MODES.some((mode) => mode === value);

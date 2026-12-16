@@ -178,6 +178,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
               </template>
             </HomeNoDataState>
           </div>
+          <SystemHealthTab v-else-if="activeHomeTab === 'health'" />
           <div v-else-if="activeHomeTab === 'overview'" class="min-h-0 flex-1 overflow-hidden">
             <OverviewTab />
           </div>
@@ -193,8 +194,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             <OverviewTab />
           </div>
 
-          <!-- Usage tab -->
-          <div v-if="activeHomeTab === 'usage'" class="-mx-2.5 min-h-0 flex-1 overflow-hidden">
+          <SystemHealthTab v-if="activeHomeTab === 'health'" />
+          <div v-else-if="activeHomeTab === 'usage'" class="-mx-2.5 min-h-0 flex-1 overflow-hidden">
             <UsageTab />
           </div>
 
@@ -223,6 +224,7 @@ import { useStore } from "vuex";
 import { useRouter } from "vue-router";
 import config from "../aws-exports";
 import OverviewTab from "@/views/OverviewTab.vue";
+import SystemHealthTab from "@/views/SystemHealthTab.vue";
 import UsageTab from "@/views/UsageTab.vue";
 import O2AIChat from "@/components/O2AIChat.vue";
 import HomeChatHistory from "@/views/HomeChatHistory.vue";
@@ -270,6 +272,8 @@ export default defineComponent({
       // Overview holds only enterprise widgets, which render locked in this build.
       if (isEnterpriseOrCloud) {
         tabs.push({ id: "overview", label: t("home.tabOverview") });
+      } else {
+        tabs.push({ id: "health", label: t("home.health.tab") });
       }
       tabs.push({ id: "usage", label: t("home.tabUsage") });
       // Append the org home dashboard as a single tab (if set).
@@ -442,11 +446,8 @@ export default defineComponent({
     const { isMobile } = useBreakpoint();
     const mobileChatsOpen = ref(false);
 
-    // the first-data takeover replaces Overview and Usage only behind the empty-data flag; flag off is BASE Home
     const flagOn = computed(() => store.state.zoConfig?.restricted_routes_on_empty_data === true);
-    const isDataTab = computed(
-      () => activeHomeTab.value === "overview" || activeHomeTab.value === "usage",
-    );
+    const isDataTab = computed(() => ["health", "overview", "usage"].includes(activeHomeTab.value));
     const arrived = ref<FirstEventResult>();
     const openArrived = () => {
       const r = arrived.value;
@@ -487,6 +488,7 @@ export default defineComponent({
   components: {
     OverviewTab,
     UsageTab,
+    SystemHealthTab,
     O2AIChat,
     HomeChatHistory,
     OTabs,

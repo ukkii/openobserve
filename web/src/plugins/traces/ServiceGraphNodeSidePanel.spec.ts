@@ -114,7 +114,8 @@ vi.mock("@/lib/feedback/Toast/useToast", () => ({
 
 import ServiceGraphNodeSidePanel from "./ServiceGraphNodeSidePanel.vue";
 import searchService from "@/services/search";
-import { correlate as correlateStreams } from "@/services/service_streams";
+import config from "@/aws-exports";
+import { correlate as correlateStreams, getSemanticGroups } from "@/services/service_streams";
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -313,6 +314,64 @@ describe("ServiceGraphNodeSidePanel", () => {
   });
 
   describe("drawer behaviour", () => {
+    it("keeps the complete service name visible and skips unsupported semantic groups on OSS", async () => {
+      const previous = { isEnterprise: config.isEnterprise, isCloud: config.isCloud };
+      try {
+        config.isEnterprise = "false";
+        config.isCloud = "false";
+        getStreamMock.mockResolvedValueOnce({ schema: [{ name: "service_k8s_pod_name" }] });
+        wrapper = mountPanel({
+          selectedNode: { ...baseNode, name: "checkout-service-with-a-long-name" },
+          summary: { total_requests: 26, error_count: 5, p95_latency_ns: 50, p99_latency_ns: 80 },
+        });
+        await flushPromises();
+        expect(getSemanticGroups).not.toHaveBeenCalled();
+        expect(wrapper.get('[data-test="service-summary-name"]').text()).toBe(
+          "checkout-service-with-a-long-name",
+        );
+      } finally {
+        Object.assign(config, previous);
+      }
+    });
+
+    it("expands the service summary and opens recent traffic balance in the same org", async () => {
+      wrapper = mountPanel({
+        selectedNode: { ...baseNode, name: "checkout/api" },
+        summary: {
+          total_requests: 26,
+          error_count: 5,
+          p95_latency_ns: 6790000,
+          p99_latency_ns: 9000000,
+        },
+      });
+      const drawer = wrapper.findComponent(ODrawerStub);
+      expect(drawer.props("width")).toBe(60);
+      await wrapper.get('[data-test="service-summary-expand"]').trigger("click");
+      expect(drawer.props("width")).toBe(100);
+      expect(wrapper.get('[data-test="service-summary"]').text()).toContain("6.79s");
+      expect(wrapper.get('[data-test="service-health-badge"]').text()).toBe("Critical");
+      await wrapper.get('[data-test="service-summary-balance"]').trigger("click");
+      expect(routerPushMock).toHaveBeenCalledWith({
+        name: "curatorBalance",
+        query: {
+          service: "checkout/api",
+          window: "15m",
+          org_identifier: store.state.selectedOrganization.identifier,
+        },
+      });
+      await wrapper.get('[data-test="service-summary-expand"]').trigger("click");
+      expect(drawer.props("width")).toBe(60);
+    });
+
+    it("does not label a service without requests as healthy or offer a different stream", () => {
+      wrapper = mountPanel({
+        streamFilter: "other",
+        summary: { total_requests: 0, error_count: 0, p95_latency_ns: 0, p99_latency_ns: 0 },
+      });
+      expect(wrapper.get('[data-test="service-health-badge"]').text()).toBe("Unknown");
+      expect(wrapper.find('[data-test="service-summary-balance"]').exists()).toBe(false);
+    });
+
     it("renders a non-modal drawer so the page behind stays interactive", () => {
       wrapper = mountPanel({ selectedNode: baseNode });
       const drawer = wrapper.findComponent(ODrawerStub);
@@ -481,8 +540,33 @@ describe("ServiceGraphNodeSidePanel", () => {
   // Metrics tab
   // -------------------------------------------------------------------------
 
+  it("explains the Metrics edition requirement on OSS without suggesting a retry", async () => {
+    const previous = { isEnterprise: config.isEnterprise, isCloud: config.isCloud };
+    try {
+      config.isEnterprise = "false";
+      config.isCloud = "false";
+      wrapper = mountPanel();
+      await wrapper.get('[data-test="service-graph-node-panel-tab-metrics"]').trigger("click");
+      await flushPromises();
+      expect(wrapper.get('[data-test="service-graph-side-panel-metrics-empty"]').text()).toContain(
+        "Enterprise",
+      );
+      expect(
+        wrapper.find('[data-test="service-graph-side-panel-metrics-retry-btn"]').exists(),
+      ).toBe(false);
+      expect(correlateStreams).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(config, previous);
+    }
+  });
+
   describe("metrics tab", () => {
+    const previous = config.isEnterprise;
+    afterEach(() => {
+      config.isEnterprise = previous;
+    });
     beforeEach(() => {
+      config.isEnterprise = "true";
       wrapper = mountPanel({ streamFilter: "default" });
     });
 
@@ -662,6 +746,22 @@ describe("ServiceGraphNodeSidePanel", () => {
       expect(sql).toContain("infer_service_name = 'sso'");
       expect(sql).toContain("infer_service_type = 'database'");
       expect(sql).toContain("infer_service_system = 'mysql'");
+    });
+
+    it("preserves the endpoint failure predicate when navigating", () => {
+      wrapper = mountPanel();
+      const errorCondition = "span_status = 'ERROR'";
+      const serverEndpoint = { name: "reserve", hasDatadogResource: false };
+      wrapper.vm.viewEndpointTraces({
+        serverEndpoint,
+        errorsOnly: true,
+        errorCondition,
+      });
+      expect(wrapper.emitted("view-traces")?.[0][0]).toMatchObject({
+        serverEndpoint,
+        errorsOnly: true,
+        errorCondition,
+      });
     });
 
     it("does not add a catalog system to graph-origin navigation", async () => {

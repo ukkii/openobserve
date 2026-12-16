@@ -15,9 +15,6 @@
 
 export const CURATOR_SERVICE = "ht-curator";
 export const CURATOR_TRACES_STREAM = "default";
-export const CURATOR_REPLICAS_QUERY = `max(kube_statefulset_replicas{statefulset="${CURATOR_SERVICE}"})`;
-
-// A minute is starved when one pod got less than a tenth of the busiest pod.
 export const STARVE_RATIO = 10;
 
 const MINUTE_US = 60_000_000;
@@ -29,7 +26,7 @@ export const MATRIX_CHUNK_US = HOUR_US;
 // Columns of the share strips: wider windows fold whole minutes into one column.
 const MAX_STRIP_COLUMNS = 180;
 
-export type Proto = "http" | "grpc";
+export type Proto = "http" | "grpc" | "other";
 
 export interface CuratorWindow {
   id: "15m" | "1h" | "6h" | "24h" | "3d";
@@ -87,27 +84,59 @@ export interface Strip {
   columns: StripColumn[];
   minutesPerColumn: number;
   minutes: number;
+  incompleteMinutes: number;
+  scoredMinutes: number;
   starvedMinutes: number;
   /** Mean share of the busiest pod over the minutes that had traffic. */
   avgTopShare: number;
 }
 
-export const minuteSharesSql = () =>
-  `SELECT histogram(_timestamp, '1 minute') AS ts, ` +
-  `CASE WHEN rpc_system = 'go-micro' THEN 'grpc' ELSE 'http' END AS proto, ` +
-  `service_k8s_pod_name AS pod, count(*) AS c ` +
-  `FROM "${CURATOR_TRACES_STREAM}" ` +
-  `WHERE service_name = '${CURATOR_SERVICE}' AND span_kind = '2' ` +
-  `GROUP BY ts, proto, pod ORDER BY ts`;
+const GRPC_SYSTEMS = "('go-micro', 'grpc')";
+const POD_FILTER = "service_k8s_pod_name <> ''";
+
+export const servicesSql = `SELECT DISTINCT service_name FROM "${CURATOR_TRACES_STREAM}" WHERE span_kind = '2' AND ${POD_FILTER} AND service_name <> '' ORDER BY service_name`;
+
+export function selectedService(value: unknown): string {
+  return typeof value === "string" && value.trim() ? value : CURATOR_SERVICE;
+}
+
+export function replicasQuery(service: string): string {
+  const name = JSON.stringify(service);
+  return `max(kube_statefulset_replicas{statefulset=${name}} or kube_deployment_spec_replicas{deployment=${name}})`;
+}
+
+export function minuteSharesSql(service: string, fields: ReadonlySet<string>): string {
+  const cases: string[] = [];
+  if (fields.has("rpc_system")) cases.push(`WHEN rpc_system IN ${GRPC_SYSTEMS} THEN 'grpc'`);
+  const httpFields = [
+    "http_method",
+    "http_request_method",
+    "http_status_code",
+    "http_response_status_code",
+  ].filter((field) => fields.has(field));
+  if (httpFields.length)
+    cases.push(
+      `WHEN ${httpFields.map((field) => field + " IS NOT NULL").join(" OR ")} THEN 'http'`,
+    );
+  const protocol = cases.length ? `CASE ${cases.join(" ")} ELSE 'other' END` : "'other'";
+  return (
+    `SELECT histogram(_timestamp, '1 minute') AS ts, ${protocol} AS proto, ` +
+    `service_k8s_pod_name AS pod, count(*) AS c ` +
+    `FROM "${CURATOR_TRACES_STREAM}" ` +
+    `WHERE service_name = '${service.replaceAll("'", "''")}' AND span_kind = '2' AND ${POD_FILTER} ` +
+    `GROUP BY ts, proto, pod ORDER BY ts`
+  );
+}
 
 // Server gRPC spans carry no client address, so the caller pod comes from the parent client span.
-export const grpcMatrixSql = () =>
+export const grpcMatrixSql = (service: string) =>
   `SELECT c.service_name AS client_svc, c.service_k8s_pod_name AS client_pod, ` +
   `s.service_k8s_pod_name AS server_pod, count(*) AS calls ` +
   `FROM "${CURATOR_TRACES_STREAM}" AS s JOIN "${CURATOR_TRACES_STREAM}" AS c ` +
   `ON s.reference_parent_span_id = c.span_id AND s.trace_id = c.trace_id ` +
-  `WHERE s.service_name = '${CURATOR_SERVICE}' AND s.span_kind = '2' ` +
-  `AND s.rpc_system = 'go-micro' AND c.span_kind = '3' ` +
+  `WHERE s.service_name = '${service.replaceAll("'", "''")}' AND s.span_kind = '2' ` +
+  `AND s.rpc_system IN ${GRPC_SYSTEMS} AND c.span_kind = '3' ` +
+  `AND s.${POD_FILTER} AND c.${POD_FILTER} AND c.service_name <> '' ` +
   `GROUP BY client_svc, client_pod, server_pod`;
 
 /** Hour-aligned [start, end) pieces of a window; only the last one can still grow. */
@@ -146,8 +175,10 @@ export function mergeMinuteRows(rows: MinuteRow[]): MinuteRow[] {
   return [...merged.values()];
 }
 
-export function buildMatrix(rows: MatrixRow[]): Matrix {
-  const pods = [...new Set(rows.map((r) => r.server_pod).filter(Boolean))].sort(podOrder);
+export function buildMatrix(rows: MatrixRow[], observedPods: string[] = []): Matrix {
+  const pods = [
+    ...new Set([...observedPods, ...rows.map((r) => r.server_pod).filter(Boolean)]),
+  ].sort(podOrder);
   const byClient = new Map<string, MatrixClient>();
   for (const row of rows) {
     const col = pods.indexOf(row.server_pod);
@@ -176,9 +207,13 @@ export function deviation(share: number, podCount: number): number {
   return Math.min(1, Math.abs(share - even) / span);
 }
 
-export function isStarved(counts: number[]): boolean {
+export function canScore(counts: number[]): boolean {
   const total = counts.reduce((a, b) => a + b, 0);
-  if (total === 0 || counts.length < 2) return false;
+  return counts.length >= 2 && total >= counts.length * 10 && counts.every((c) => c > 0);
+}
+
+export function isStarved(counts: number[]): boolean {
+  if (!canScore(counts)) return false;
   return Math.min(...counts) * STARVE_RATIO < Math.max(...counts);
 }
 
@@ -198,6 +233,8 @@ export function buildStrip(rows: MinuteRow[], proto: Proto, startUs: number, end
   let starvedMinutes = 0;
   let topShareSum = 0;
   let busyMinutes = 0;
+  let incompleteMinutes = 0;
+  let scoredMinutes = 0;
   for (let m = 0; m < minutes; m += minutesPerColumn) {
     const column: StripColumn = {
       ts: firstMinute + m * MINUTE_US,
@@ -211,6 +248,8 @@ export function buildStrip(rows: MinuteRow[], proto: Proto, startUs: number, end
       if (total === 0) continue;
       busyMinutes += 1;
       topShareSum += Math.max(...counts) / total;
+      if (counts.includes(0)) incompleteMinutes++;
+      if (canScore(counts)) scoredMinutes++;
       if (isStarved(counts)) column.starvedMinutes += 1;
       counts.forEach((c, i) => (column.counts[i] += c));
     }
@@ -222,6 +261,8 @@ export function buildStrip(rows: MinuteRow[], proto: Proto, startUs: number, end
     columns,
     minutesPerColumn,
     minutes: busyMinutes,
+    incompleteMinutes,
+    scoredMinutes,
     starvedMinutes,
     avgTopShare: busyMinutes ? topShareSum / busyMinutes : 0,
   };

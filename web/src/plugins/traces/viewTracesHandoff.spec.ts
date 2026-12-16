@@ -81,6 +81,21 @@ describe("buildViewTracesFilter", () => {
     expect(q).toContain("AND span_status = 'ERROR'");
   });
 
+  it("matches errors with the caller's condition so 5xx spans are not dropped", () => {
+    const errorCondition =
+      "(span_status = 'ERROR' OR try_cast(http_response_status_code AS INT) >= 500)";
+    const q = buildViewTracesFilter({ serviceName: "svc", errorsOnly: true, errorCondition });
+    expect(q).toBe(`service_name = 'svc' AND ${errorCondition}`);
+  });
+
+  it("ignores errorCondition unless errorsOnly is set", () => {
+    const q = buildViewTracesFilter({
+      serviceName: "svc",
+      errorCondition: "span_status = 'ERROR'",
+    });
+    expect(q).toBe("service_name = 'svc'");
+  });
+
   it("includes duration bounds only when greater than zero", () => {
     const withBounds = buildViewTracesFilter({
       serviceName: "svc",

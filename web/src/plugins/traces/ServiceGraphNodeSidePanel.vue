@@ -18,7 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
   <ODrawer
     bleed
     :open="visible"
-    :width="60"
+    :width="showSummaryControls && (expanded || isMobile) ? 100 : 60"
     :seamless="true"
     :modal="false"
     :portal-target="containerEl"
@@ -30,8 +30,26 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
       }
     "
   >
-    <template #header-right>
-      <div class="flex items-center gap-2">
+    <template #[headerSlot]>
+      <div class="flex items-center gap-2" :class="{ 'flex-wrap': showSummaryControls }">
+        <span
+          v-if="showSummaryControls"
+          class="text-dialog-header-text me-auto min-w-0 text-base font-semibold wrap-anywhere max-md:w-full"
+          data-test="service-summary-name"
+          >{{ selectedNode?.name }}</span
+        >
+        <OButton
+          v-if="showSummaryControls"
+          class="max-md:hidden"
+          size="icon"
+          variant="ghost"
+          data-test="service-summary-expand"
+          :aria-label="expanded ? t('home.health.restore') : t('home.health.expand')"
+          @click="expanded = !expanded"
+        >
+          <OIcon :name="expanded ? 'fullscreen-exit' : 'fullscreen'" size="sm" />
+          <OTooltip :content="expanded ? t('home.health.restore') : t('home.health.expand')" />
+        </OButton>
         <!-- Agent nodes: show which env/version variant this node represents. -->
         <OAgentBadges
           v-if="selectedNode?.service_type === 'agent'"
@@ -63,6 +81,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             data-test="service-graph-node-panel-view-related-traces-btn"
             >{{ t("traces.serviceGraphNodeSidePanel.traces") }}</ODropdownItem
           >
+          <ODropdownItem
+            v-if="summary && streamFilter === 'default'"
+            data-test="service-summary-balance"
+            @select="openBalance"
+            >{{ t("home.health.balance") }}</ODropdownItem
+          >
           <!-- FR-7's missing direction: service → the databases it queries.
                Database Monitoring already accepts a `service` scope; this is
                the entry point that sets it. Hidden when the feature is off. -->
@@ -82,6 +106,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
     <div
       class="panel-content bg-surface-base dark:bg-graph-panel-scrim flex-1 overflow-x-hidden overflow-y-auto py-2.5"
     >
+      <div v-if="summary" class="px-page-edge mb-2" data-test="service-summary">
+        <OStatStrip :items="summaryStats" compact />
+      </div>
       <!-- RED Charts Section -->
       <div
         v-if="streamFilter !== 'all' && dashboardData"
@@ -584,10 +611,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
             <!-- Empty state — standard OEmptyState -->
             <OEmptyState
-              v-else-if="metricsCorrelationLoaded"
+              v-else-if="!serviceDiscoveryEnabled || metricsCorrelationLoaded"
               size="inline"
               icon="insights"
-              :title="t('traces.serviceGraphNodeSidePanel.noMetricsAvailable')"
+              :title="
+                serviceDiscoveryEnabled
+                  ? t('traces.serviceGraphNodeSidePanel.noMetricsAvailable')
+                  : t('enterpriseFeature.availableIn')
+              "
               hide-action
               class="py-16"
               data-test="service-graph-side-panel-metrics-empty"
@@ -617,6 +648,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script lang="ts">
+import config from "@/aws-exports";
+import useBreakpoint from "@/composables/useBreakpoint";
+import OStatStrip from "@/lib/data/StatStrip/OStatStrip.vue";
+import type { StatItem } from "@/lib/data/StatStrip/OStatStrip.types";
+import { deriveStatus, type ServiceSummary } from "@/services/system_health.queries";
 import OTabs from "@/lib/navigation/Tabs/OTabs.vue";
 import OTab from "@/lib/navigation/Tabs/OTab.vue";
 import OTabPanels from "@/lib/navigation/Tabs/OTabPanels.vue";
@@ -671,7 +707,12 @@ import OEmptyState from "@/lib/core/EmptyState/OEmptyState.vue";
 import { toast } from "@/lib/feedback/Toast/useToast";
 import ServiceCatalogBarCell from "./components/ServiceCatalogBarCell.vue";
 import ServiceEndpointsTab from "./components/ServiceEndpointsTab.vue";
-import { formatRequestCount, formatSpanLatency } from "./serviceEndpoints";
+import {
+  formatRequestCount,
+  formatSpanLatency,
+  type EndpointDrilldown,
+  type ServerEndpoint,
+} from "./serviceEndpoints";
 
 const TelemetryCorrelationDashboard = defineAsyncComponent(
   () => import("@/plugins/correlation/TelemetryCorrelationDashboard.vue"),
@@ -921,6 +962,7 @@ const envLabel = (envKey: string): string =>
 export default defineComponent({
   name: "ServiceGraphNodeSidePanel",
   components: {
+    OStatStrip,
     OTag,
     OSeparator,
     OSkeleton,
@@ -945,6 +987,8 @@ export default defineComponent({
     OAgentBadges,
   },
   props: {
+    summary: Object as PropType<ServiceSummary>,
+    catalogView: Object as PropType<{ expanded: boolean; tab: string }>,
     selectedNode: {
       type: Object as PropType<any>,
       required: true,
@@ -970,12 +1014,55 @@ export default defineComponent({
       default: null,
     },
   },
-  emits: ["close", "view-traces"],
+  emits: ["close", "view-traces", "update:catalogView"],
   setup(props, { emit }) {
     const store = useStore();
     const { t } = useI18nTyped();
     const router = useRouter();
     const { getStream } = useStreams(t);
+
+    const { isMobile } = useBreakpoint();
+    const showSummaryControls = computed(() => !!props.summary || !!props.catalogView);
+    const headerSlot = computed(() => (showSummaryControls.value ? "header" : "header-right"));
+    const serviceDiscoveryEnabled = config.isEnterprise === "true" || config.isCloud === "true";
+    const expanded = ref(props.catalogView?.expanded ?? false);
+    const summaryStats = computed<StatItem[]>(() => {
+      const stats = props.summary;
+      if (!stats) return [];
+      return [
+        {
+          key: "requests",
+          label: t("traces.servicesCatalog.columns.requests"),
+          value: stats.total_requests.toLocaleString(),
+        },
+        {
+          key: "errors",
+          label: t("traces.servicesCatalog.columns.errors"),
+          value: stats.error_count.toLocaleString(),
+          tone: stats.error_count ? "error" : "neutral",
+        },
+        {
+          key: "p95",
+          label: t("traces.serviceGraphNodeSidePanel.p95"),
+          value: stats.p95_latency_ns ? formatSpanLatency(stats.p95_latency_ns) : "—",
+        },
+        {
+          key: "p99",
+          label: t("traces.serviceGraphNodeSidePanel.p99"),
+          value: stats.p99_latency_ns ? formatSpanLatency(stats.p99_latency_ns) : "—",
+        },
+      ];
+    });
+    function openBalance() {
+      void router.push({
+        name: "curatorBalance",
+        query: {
+          org_identifier: store.state.selectedOrganization.identifier,
+          service: props.selectedNode?.name,
+          window: "15m",
+        },
+      });
+    }
 
     // RED Charts State
     const dashboardData = ref<any>({});
@@ -1288,7 +1375,7 @@ export default defineComponent({
     // Semantic groups — fetched once for chip deduplication
     const orgSemanticGroups = ref<FieldAlias[]>([]);
     const loadOrgSemanticGroups = async () => {
-      if (orgSemanticGroups.value.length > 0) return;
+      if (!serviceDiscoveryEnabled || orgSemanticGroups.value.length > 0) return;
       try {
         const org = store.state.selectedOrganization.identifier;
         const resp = await getSemanticGroups(org);
@@ -1425,7 +1512,7 @@ export default defineComponent({
 
     // Fetch correlated metric streams for the Metrics tab
     const fetchMetricsCorrelation = async (force = false) => {
-      if (!props.selectedNode) return;
+      if (!serviceDiscoveryEnabled || !props.selectedNode) return;
       if (!force && metricsCorrelationLoaded.value) return;
 
       metricsCorrelationLoading.value = true;
@@ -1530,7 +1617,14 @@ export default defineComponent({
     // Active tab state
     // Endpoints answer "what does this service serve"; inferred dependencies have no server spans.
     const defaultTab = () => (props.selectedNode?.service_type ? "operations" : "endpoints");
-    const activeTab = ref<string>(defaultTab());
+    const activeTab = ref<string>(props.catalogView?.tab ?? defaultTab());
+    watch(
+      [expanded, activeTab],
+      ([expanded, tab]) => {
+        if (props.catalogView) emit("update:catalogView", { expanded, tab });
+      },
+      { flush: "sync" },
+    );
 
     // Recent Operations State
     const operationsViewMode = ref<"aggregated" | "spans">("aggregated");
@@ -1807,14 +1901,22 @@ export default defineComponent({
 
     // Computed: Service Health
     const serviceHealth = computed(() => {
-      if (!props.selectedNode) {
+      if (
+        !props.selectedNode ||
+        (props.catalogView && !props.summary) ||
+        props.summary?.total_requests === 0
+      ) {
         return {
           status: "unknown",
           text: t("traces.serviceGraphNodeSidePanel.unknown"),
         };
       }
 
-      // Use node's own error_rate directly
+      if (props.summary) {
+        const rate = (100 * props.summary.error_count) / props.summary.total_requests;
+        const status = deriveStatus(rate);
+        return { status, text: t(`traces.servicesCatalog.status.${status}`) };
+      }
       const errorRate = props.selectedNode.error_rate || 0;
 
       if (errorRate > 10) {
@@ -2250,7 +2352,7 @@ export default defineComponent({
 
       // Ensure the stream schema is resolved (shared with inferred tab resolution)
       await resolveStreamSchema();
-      if (streamFieldSet.value.size === 0) return;
+      if (!serviceDiscoveryEnabled || streamFieldSet.value.size === 0) return;
 
       try {
         const org = store.state.selectedOrganization.identifier;
@@ -2343,6 +2445,7 @@ export default defineComponent({
         }
         if (activeTab.value === "metrics") fetchMetricsCorrelation();
       },
+      { immediate: true },
     );
 
     // Trigger workload field discovery when the panel becomes visible with a valid stream.
@@ -2376,6 +2479,7 @@ export default defineComponent({
         metricsCorrelationData.value = null;
         metricsCorrelationError.value = null;
         metricsCorrelationLoaded.value = false;
+        if (props.catalogView) expanded.value = false;
         activeTab.value = defaultTab();
         localRangeFilters.value.clear();
         rangeFiltersVersion.value++;
@@ -2385,6 +2489,7 @@ export default defineComponent({
     // Navigate to traces explore page with contextual filters
     const navigateToTraces = (params: {
       operationName?: string;
+      serverEndpoint?: ServerEndpoint;
       /** When the service is inferred, this is the caller's service_name. */
       callerService?: string;
       /** @deprecated use resourceFilter instead */
@@ -2395,6 +2500,7 @@ export default defineComponent({
        *  or `fields` for a fallback chain (OR clause in the filter). */
       resourceFilter?: { field?: string; fields?: string[]; value: string };
       errorsOnly?: boolean;
+      errorCondition?: string;
       minDurationMicros?: number;
       maxDurationMicros?: number;
       mode?: "spans" | "traces";
@@ -2408,11 +2514,13 @@ export default defineComponent({
           ? { serviceSystem: props.selectedNode?.service_system }
           : {}),
         operationName: params.operationName,
+        serverEndpoint: params.serverEndpoint,
         callerService: params.callerService,
         nodeName: params.nodeName,
         podName: params.podName,
         resourceFilter: params.resourceFilter,
         errorsOnly: params.errorsOnly,
+        errorCondition: params.errorCondition,
         minDurationMicros: params.minDurationMicros,
         maxDurationMicros: params.maxDurationMicros,
         timeRange: props.timeRange,
@@ -2420,21 +2528,7 @@ export default defineComponent({
       });
     };
 
-    // dd-trace spans carry the endpoint in datadog_resource, OTel spans in operation_name.
-    const viewEndpointTraces = (p: {
-      endpoint: string;
-      fromDatadog: boolean;
-      errorsOnly: boolean;
-      minDurationMicros?: number;
-    }) => {
-      navigateToTraces({
-        ...(p.fromDatadog
-          ? { resourceFilter: { field: "datadog_resource", value: p.endpoint } }
-          : { operationName: p.endpoint }),
-        errorsOnly: p.errorsOnly,
-        minDurationMicros: p.minDurationMicros,
-      });
-    };
+    const viewEndpointTraces = (params: EndpointDrilldown) => navigateToTraces(params);
 
     // Handlers
     const handleClose = () => {
@@ -2599,6 +2693,12 @@ export default defineComponent({
     return {
       raw,
       t,
+      headerSlot,
+      showSummaryControls,
+      isMobile,
+      expanded,
+      openBalance,
+      summaryStats,
       serviceMetrics,
       serviceHealth,
       isAllStreamsSelected,
@@ -2658,6 +2758,7 @@ export default defineComponent({
       selectedWorkloadFields,
       toggleWorkloadField,
       // Metrics Tab
+      serviceDiscoveryEnabled,
       metricsCorrelationLoading,
       metricsCorrelationError,
       metricsCorrelationData,

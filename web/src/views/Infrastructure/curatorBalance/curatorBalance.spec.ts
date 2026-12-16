@@ -16,6 +16,9 @@
 import { describe, it, expect } from "vitest";
 import {
   HOUR_US,
+  selectedService,
+  replicasQuery,
+  servicesSql,
   buildMatrix,
   buildStrip,
   deviation,
@@ -28,12 +31,59 @@ import {
   CURATOR_WINDOWS,
 } from "./curatorBalance";
 
+import { curatorBalanceKeys } from "@/services/curator_balance.querykeys";
+
 const MIN = 60_000_000;
 const t0 = Date.UTC(2026, 11, 16, 9, 0) * 1000;
 
 describe("curatorBalance SQL", () => {
+  it("retains old links and accepts a service selected in the catalog", () => {
+    expect(selectedService(undefined)).toBe("ht-curator");
+    expect(selectedService("")).toBe("ht-curator");
+    expect(selectedService("payments")).toBe("payments");
+    expect(servicesSql).toContain("service_k8s_pod_name");
+    expect(servicesSql).toContain("span_kind = '2'");
+  });
+
+  it("quotes the selected service as data in every query", () => {
+    for (const sql of [
+      grpcMatrixSql("a'b"),
+      minuteSharesSql("a'b", new Set(["rpc_system", "http_method"])),
+    ]) {
+      expect(sql).toContain("service_name = 'a''b'");
+      expect(sql).toContain("'grpc'");
+      expect(sql).toContain("'go-micro'");
+      expect(sql).toContain("service_k8s_pod_name <> ''");
+    }
+    const query = replicasQuery('a"b');
+    expect(query).toContain(String.raw`deployment="a\"b"`);
+    expect(query).toContain(String.raw`statefulset="a\"b"`);
+  });
+
+  it("does not label untyped server calls as HTTP or query missing protocol columns", () => {
+    const sql = minuteSharesSql("payments", new Set(["http_request_method"]));
+    expect(sql).toContain("http_request_method IS NOT NULL");
+    expect(sql).not.toContain("rpc_system");
+    expect(sql).toContain("'other'");
+    expect(minuteSharesSql("payments", new Set())).not.toContain("'http'");
+  });
+
+  it("isolates each service, time and org including cached join chunks", () => {
+    for (const key of [
+      curatorBalanceKeys.minutes,
+      curatorBalanceKeys.matrix,
+      curatorBalanceKeys.matrixChunk,
+      curatorBalanceKeys.replicas,
+    ]) {
+      const first = key("one", "api", 1, 2);
+      expect(first).not.toEqual(key("two", "api", 1, 2));
+      expect(first).not.toEqual(key("one", "worker", 1, 2));
+      expect(first).not.toEqual(key("one", "api", 3, 4));
+    }
+  });
+
   it("joins server gRPC spans to their client parent without filtering the client by address", () => {
-    const sql = grpcMatrixSql();
+    const sql = grpcMatrixSql("ht-curator");
     expect(sql).toContain("s.reference_parent_span_id = c.span_id AND s.trace_id = c.trace_id");
     expect(sql).toContain("c.span_kind = '3'");
     expect(sql).not.toContain("net_peer_name");
@@ -41,7 +91,7 @@ describe("curatorBalance SQL", () => {
   });
 
   it("splits curator server spans into http and grpc per pod and minute", () => {
-    const sql = minuteSharesSql();
+    const sql = minuteSharesSql("ht-curator", new Set(["rpc_system", "http_method"]));
     expect(sql).toContain("histogram(_timestamp, '1 minute')");
     expect(sql).toContain("service_name = 'ht-curator' AND span_kind = '2'");
   });
@@ -119,7 +169,7 @@ describe("isStarved and buildStrip", () => {
     expect(isStarved([0, 0, 0])).toBe(false);
   });
 
-  it("counts a pod with no rows in a minute as starved", () => {
+  it("reports missing observations separately instead of marking absent pods as starved", () => {
     const rows = [
       { ts: t0, proto: "grpc" as const, pod: "p0", c: 10 },
       { ts: t0, proto: "grpc" as const, pod: "p1", c: 10 },
@@ -134,9 +184,20 @@ describe("isStarved and buildStrip", () => {
       [10, 10, 0],
       [10, 10, 10],
     ]);
-    expect(strip.starvedMinutes).toBe(1);
+    expect(strip.starvedMinutes).toBe(0);
+    expect(strip.incompleteMinutes).toBe(1);
+    expect(strip.scoredMinutes).toBe(1);
     expect(strip.minutes).toBe(2);
     expect(strip.avgTopShare).toBeCloseTo((0.5 + 1 / 3) / 2);
+  });
+
+  it("requires ten calls per pod on average before drawing conclusions", () => {
+    expect(isStarved([11, 1])).toBe(false);
+    expect(isStarved([19, 1])).toBe(true);
+    expect(isStarved([100, 0])).toBe(false);
+    const strip = buildStrip([{ ts: t0, proto: "http", pod: "p0", c: 100 }], "http", t0, t0 + MIN);
+    expect(strip.scoredMinutes).toBe(0);
+    expect(strip.avgTopShare).toBe(1);
   });
 
   it("folds minutes into at most 180 columns", () => {
