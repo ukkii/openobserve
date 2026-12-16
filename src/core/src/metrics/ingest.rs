@@ -177,12 +177,23 @@ pub(super) async fn run_pipelines<T: Clone>(
                     stream_partitioning_map.insert(destination.clone(), keys);
                 }
                 let defined_fields = defined_schema(user_defined_schema_map, &destination);
+                let mut dropped = 0usize;
                 for (idx, value) in stream_results {
+                    // A #ResultArray# output carries idx usize::MAX and names no input side.
+                    let Some(side) = sides.get(idx) else {
+                        dropped += 1;
+                        continue;
+                    };
                     let record = trim_to_defined_schema(into_record(value), defined_fields);
                     outputs
                         .entry(destination.clone())
                         .or_default()
-                        .push((record, sides[idx].clone()));
+                        .push((record, side.clone()));
+                }
+                if dropped > 0 {
+                    log::error!(
+                        "[Ingestion]: Stream {stream_name} pipeline dropped {dropped} result-array records bound for {destination}, org_id: {org_id}"
+                    );
                 }
             }
         }
@@ -780,5 +791,84 @@ mod tests {
         let written: usize = partitions.values().map(|p| p.records.len()).sum();
         assert_eq!(partitions.len(), 4);
         assert_eq!(written, timestamps.len());
+    }
+
+    #[tokio::test]
+    async fn test_result_array_outputs_do_not_panic_and_spare_other_pipelines() {
+        use config::meta::pipeline::{
+            Pipeline, PipelineKind,
+            components::{Edge, FunctionParams, Node, NodeData, PipelineSource},
+        };
+        use config::meta::stream::StreamParams;
+
+        let org = "ra_side_org";
+        let function = "ra_identity";
+        transform::QUERY_FUNCTIONS.insert(
+            format!("{org}/{function}"),
+            config::meta::function::Transform {
+                function: "#ResultArray#\n.".to_string(),
+                name: function.to_string(),
+                params: "row".to_string(),
+                num_args: 1,
+                trans_type: Some(0),
+                streams: None,
+            },
+        );
+        let node = |id: &str, data: NodeData| {
+            Node::new(id.to_string(), data, 0.0, 0.0, "default".to_string())
+        };
+        let stream =
+            |name: &str| NodeData::Stream(StreamParams::new(org, name, StreamType::Metrics));
+        let chain = |id: &str, nodes: Vec<Node>| Pipeline {
+            id: id.to_string(),
+            version: 1,
+            enabled: true,
+            org: org.to_string(),
+            name: id.to_string(),
+            description: String::new(),
+            source: PipelineSource::Realtime(StreamParams::new(org, "ra_src", StreamType::Metrics)),
+            kind: PipelineKind::User,
+            edges: nodes
+                .windows(2)
+                .map(|pair| Edge::new(pair[0].get_node_id(), pair[1].get_node_id()))
+                .collect(),
+            nodes,
+        };
+        let function_node = NodeData::Function(FunctionParams {
+            name: function.to_string(),
+            after_flatten: false,
+            num_args: 0,
+            raw_fn: None,
+        });
+        let result_array = chain(
+            "ra_pl",
+            vec![
+                node("src", stream("ra_src")),
+                node("fn", function_node),
+                node("dst", stream("ra_dst")),
+            ],
+        );
+        let copy = chain(
+            "copy_pl",
+            vec![node("src", stream("ra_src")), node("dst", stream("ra_copy"))],
+        );
+        let mut compiled = Vec::new();
+        for pipeline in [&result_array, &copy] {
+            compiled.push(ExecutablePipeline::new(pipeline).await.unwrap());
+        }
+        transform::QUERY_FUNCTIONS.remove(&format!("{org}/{function}"));
+        let pipelines = HashMap::from([("ra_src".to_string(), compiled)]);
+
+        let record = json::json!({ NAME_LABEL: "m", VALUE_LABEL: 1, TIMESTAMP_COL_NAME: 1 });
+        let inputs = HashMap::from([("ra_src".to_string(), vec![(record, 7u8)])]);
+        let mut partitions = HashMap::from([
+            ("ra_dst".to_string(), Vec::new()),
+            ("ra_copy".to_string(), Vec::new()),
+        ]);
+        let (outputs, _) =
+            run_pipelines(org, &pipelines, inputs, &HashMap::new(), &mut partitions).await;
+        let copied = outputs.get("ra_copy").expect("the plain copy keeps its record");
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].1, 7);
     }
 }
