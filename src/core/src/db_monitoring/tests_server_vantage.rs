@@ -40,33 +40,6 @@ fn obj(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }
 
-// ─── Env-knob scaffolding (shared by every gated-ingest test) ────────────────
-
-/// ONE shared mutex serves every knob: env vars are process-global, so two
-/// knobs flipped concurrently by parallel tests would still race each other's
-/// `refresh_config` — serializing them all is the only safe ordering.
-static KNOB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Set env knobs for the duration of `f`, restoring the prior values (and
-/// refreshing config) afterwards.
-fn with_knobs<T>(knobs: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-    let _guard = KNOB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let prev: Vec<Option<String>> = knobs.iter().map(|(k, _)| std::env::var(k).ok()).collect();
-    for (k, v) in knobs {
-        unsafe { std::env::set_var(k, v) };
-    }
-    config::refresh_config().expect("config refresh");
-    let out = f();
-    for ((k, _), prev) in knobs.iter().zip(prev) {
-        match prev {
-            Some(v) => unsafe { std::env::set_var(k, v) },
-            None => unsafe { std::env::remove_var(k) },
-        }
-    }
-    config::refresh_config().expect("config refresh");
-    out
-}
-
 // ─── Fixtures: the verbatim proof records ────────────────────────────────────
 
 /// Proof §2.1 — the captured Postgres deadlock DETAIL record.
@@ -4597,28 +4570,38 @@ fn each_record_kind_reaches_its_own_arm() {
     }
 }
 
-/// The single DBM switch disables top_query ingest entirely.
-///
-/// `apply_to_record` early-returns when `db_monitoring.enabled` is off, BEFORE
-/// the reservation strip. So with DBM off nothing is canonicalized — which
-/// also means a caller's forged `o2_dbm_*` values are not stripped, and a
-/// reader must not mistake them for ingest-derived ones.
 #[test]
 fn the_parent_knob_disables_top_query_ingest_entirely() {
-    with_knobs(&[("ZO_DB_MONITORING_ENABLED", "false")], || {
-        let mut rec = pg_top_query();
-        rec.insert(
-            server_vantage::O2_EVENT_NAME.into(),
-            json!(server_vantage::EVENT_TOP_QUERY),
-        );
-        server_vantage::apply_to_record(&mut rec);
+    // Disabling DBM in this process would also disable it for concurrent ingest tests.
+    const CHILD: &str = "O2_DBM_DISABLED_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "db_monitoring::tests_server_vantage::the_parent_knob_disables_top_query_ingest_entirely",
+            ])
+            .env(CHILD, "1")
+            .env("ZO_DB_MONITORING_ENABLED", "false")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            !rec.contains_key(server_vantage::O2_DBM_KIND),
-            "with DB monitoring off wholesale, top_query ingest must write nothing — the \
-                 child knob cannot re-enable a disabled feature"
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        assert!(!rec.contains_key(server_vantage::O2_DBM_PLAN));
-    });
+        return;
+    }
+
+    assert!(!config::get_config().db_monitoring.enabled);
+    let mut rec = pg_top_query();
+    rec.insert(
+        server_vantage::O2_EVENT_NAME.into(),
+        json!(server_vantage::EVENT_TOP_QUERY),
+    );
+    server_vantage::apply_to_record(&mut rec);
+    assert!(!rec.contains_key(server_vantage::O2_DBM_KIND));
+    assert!(!rec.contains_key(server_vantage::O2_DBM_PLAN));
 }
 
 /// The MySQL fixture with its OTLP event name attached — MySQL carries no

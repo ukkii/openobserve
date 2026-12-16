@@ -1050,6 +1050,7 @@ mod tests {
         let bodies = [
             format!(r#"[{{"_timestamp":{TS},"level":"info","message":"a \"quoted\" \\ line"}}]"#),
             format!(r#"{{"_timestamp":{TS},"Level":"warn","status":-3,"bytes":42}}"#),
+            format!(r#"{{"_timestamp":{TS},"status":-0,"ratio":-0}}"#),
             format!(
                 r#"[{{"_timestamp":{TS},"k8s":{{"pod.name":"p-1","labels":{{"app":"api"}}}},"status":200}},
                    {{"_timestamp":"{TS}","ratio":0.25,"ok":true,"message":null,"absent":null}}]"#
@@ -1300,6 +1301,7 @@ mod tests {
 
     #[test]
     fn test_num_answers_as_serde_json_number() {
+        let mut columnar = JsonColumnar::for_schema("logs", &schema(&[]), 3, RANGE, false).unwrap();
         for text in [
             "0",
             "-0",
@@ -1316,19 +1318,22 @@ mod tests {
             "12e2",
         ] {
             let expected: json::Number = text.parse().unwrap();
-            let value: json::Value = json::from_str(text).unwrap();
-            let json::Value::Number(parsed) = value else {
+            // The timestamp slot retains each numeric leaf before column type checks.
+            let body = format!(r#"{{"{TIMESTAMP_COL_NAME}":{text}}}"#);
+            let mut state = RecordState::new(&mut columnar);
+            Record(&mut state)
+                .deserialize(&mut serde_json::Deserializer::from_str(&body))
+                .unwrap();
+            let Some(Leaf::Num(num)) = state.timestamp else {
                 panic!("{text}");
-            };
-            let num = match (parsed.as_u64(), parsed.as_i64()) {
-                _ if text.contains(['.', 'e', 'E']) => Num::Text(Cow::Borrowed(text)),
-                (Some(u), _) if !text.starts_with('-') => Num::U64(u),
-                (_, Some(i)) => Num::I64(i),
-                _ => Num::Text(Cow::Borrowed(text)),
             };
             assert_eq!(num.as_i64(), expected.as_i64(), "{text}");
             assert_eq!(num.as_u64(), expected.as_u64(), "{text}");
-            assert_eq!(num.as_f64(), expected.as_f64(), "{text}");
+            assert_eq!(
+                num.as_f64().map(f64::to_bits),
+                expected.as_f64().map(f64::to_bits),
+                "{text}"
+            );
             assert_eq!(num.is_f64(), expected.is_f64(), "{text}");
         }
     }
