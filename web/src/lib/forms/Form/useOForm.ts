@@ -21,6 +21,7 @@
 
 import { useForm, revalidateLogic } from "@tanstack/vue-form";
 import type { DeepKeys } from "@tanstack/form-core";
+import { toRaw } from "vue";
 
 import type { I18nText } from "@/types/i18n";
 
@@ -52,6 +53,8 @@ export interface UseOFormOptions<T extends Record<string, unknown>> {
  * `form.setFieldValue(...)` — a single source of truth, no mirror.
  */
 export function useOForm<T extends Record<string, unknown>>(options: UseOFormOptions<T>) {
+  // Zod's Standard Schema getter needs the original receiver to access its non-configurable internals.
+  const schema = toRaw(options.schema);
   return useForm({
     // Pass defaultValues unwidened so the form generic `T` flows into useForm and
     // the array-field helpers (pushFieldValue/removeFieldValue) resolve real
@@ -61,15 +64,15 @@ export function useOForm<T extends Record<string, unknown>>(options: UseOFormOpt
     // When a schema is supplied, validation TIMING is submit-then-change: nothing
     // runs until the first submit, then it re-validates on every change. The
     // schema lives in the single `onDynamic` source TanStack runs.
-    ...(options.schema
+    ...(schema
       ? {
           validationLogic: revalidateLogic({
             mode: "submit",
             modeAfterSubmission: "change",
           }),
           validators: {
-            onDynamic: options.schema as any,
-            onDynamicAsync: options.schema as any,
+            onDynamic: schema as any,
+            onDynamicAsync: schema as any,
           },
         }
       : {}),

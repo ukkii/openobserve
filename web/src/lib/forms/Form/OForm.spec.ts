@@ -2,7 +2,7 @@
 
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { mount, VueWrapper, flushPromises } from "@vue/test-utils";
-import { h } from "vue";
+import { h, reactive } from "vue";
 import OForm from "./OForm.vue";
 import OFormInput from "../Input/OFormInput.vue";
 import { z } from "zod";
@@ -35,6 +35,30 @@ describe("OForm", () => {
     });
     await wrapper.find("form").trigger("submit");
     expect(wrapper.exists()).toBe(true);
+  });
+
+  it("revalidates a reactive Zod refinement and submits only the corrected value", async () => {
+    const schema = reactive(
+      z.object({ name: z.string() }).refine(({ name }) => name.trim() !== "admin", {
+        message: "Reserved name",
+        path: ["name"],
+      }),
+    );
+    const onSubmit = vi.fn();
+    wrapper = mount(OForm, {
+      props: { defaultValues: { name: "admin" }, schema, onSubmit },
+      slots: { default: () => h(OFormInput, { name: "name" }) },
+    });
+
+    await wrapper.get("form").trigger("submit");
+    await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toBe("Reserved name"));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await wrapper.get("input").setValue("Alice");
+    await vi.waitFor(() => expect(wrapper.find('[role="alert"]').exists()).toBe(false));
+    await wrapper.get("form").trigger("submit");
+    await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ name: "Alice" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
   describe("legacy-compatibility ref methods", () => {
