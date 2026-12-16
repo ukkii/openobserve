@@ -86,3 +86,4 @@ rustc-ice-*.txt
 .screenshots/
 
 __pycache__/
+/CHANGES.md
