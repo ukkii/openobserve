@@ -48,7 +48,7 @@ use openobserve_core::auth::UserEmail;
 use openobserve_core::organization::is_org_in_free_trial_period;
 use search::{
     datafusion::plan::projections::get_result_schema, sql::visitor::pickup_where::pickup_where,
-    utils::is_permissable_function_error,
+    utils::clear_ui_query_limit_notice,
 };
 use search_service as SearchService;
 use search_service::query_range::get_settings_max_query_range;
@@ -390,13 +390,7 @@ pub async fn search(
             res.converted_histogram_query = converted_histogram_query;
             res.histogram_breakdown_field = histogram_breakdown_field;
 
-            // Check if function error is only query limit default error and only `ui`
-            if req.search_type == Some(SearchEventType::UI)
-                && is_permissable_function_error(&res.function_error)
-            {
-                res.function_error.clear();
-                res.is_partial = false;
-            }
+            clear_ui_query_limit_notice(req.search_type, &mut res);
 
             if let Some(opts) = req.agent_options.as_ref() {
                 agent_format::apply_output_format(&mut res, opts.output_format);

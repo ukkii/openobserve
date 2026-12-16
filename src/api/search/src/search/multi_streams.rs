@@ -15,6 +15,7 @@
 
 #[cfg(feature = "enterprise")]
 use ::search::AuditContext;
+use ::search::utils::search_response_chunks;
 #[cfg(feature = "enterprise")]
 use audit::audit;
 use axum::{
@@ -1470,7 +1471,7 @@ pub async fn search_multi_stream(
                 if matches!(v, StreamResponses::Done) {
                     guard.mark_finished();
                 }
-                v.to_chunks()
+                search_response_chunks(search_type, v)
             }
             Err(err) => {
                 guard.mark_finished();

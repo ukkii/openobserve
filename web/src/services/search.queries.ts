@@ -33,3 +33,23 @@ export const traceDagQuery = (
     // keep serving the partial DAG, and this tab has no refresh control.
     staleTime: MEDIUM_STALE_TIME,
   });
+
+interface SearchMetadata {
+  is_partial?: boolean;
+  function_error?: readonly string[] | string;
+  new_start_time?: number | null;
+  new_end_time?: number | null;
+}
+
+export function isIncompleteSearch(
+  data: SearchMetadata | null | undefined,
+  startUs: number,
+  endUs: number,
+): boolean {
+  return !!(
+    data?.is_partial ||
+    data?.function_error?.length ||
+    (data?.new_start_time != null && data.new_start_time !== startUs) ||
+    (data?.new_end_time != null && data.new_end_time !== endUs)
+  );
+}

@@ -43,7 +43,7 @@ use openobserve_api_common::extractors::Headers;
 use openobserve_core::auth::UserEmail;
 #[cfg(feature = "enterprise")]
 use openobserve_core::auth::check_permissions;
-use search::utils::is_permissable_function_error;
+use search::utils::search_response_chunks;
 use search_service::streaming::process_search_stream_request;
 use tokio::sync::mpsc;
 use tracing::Span;
@@ -593,16 +593,6 @@ pub async fn search_http2_stream(
                 if matches!(v, StreamResponses::Done) {
                     guard.mark_finished();
                 }
-                // Check if function error is only - query limit default error and only `ui`
-                if let StreamResponses::SearchResponse {
-                    ref mut results, ..
-                } = v
-                    && search_type == Some(SearchEventType::UI)
-                    && is_permissable_function_error(&results.function_error)
-                {
-                    results.function_error.clear();
-                    results.is_partial = false;
-                }
 
                 if is_ui_histogram
                     && let StreamResponses::SearchResponse {
@@ -612,7 +602,7 @@ pub async fn search_http2_stream(
                     results.converted_histogram_query = converted_histogram_query.clone();
                     results.histogram_breakdown_field = histogram_breakdown_field.clone();
                 }
-                v.to_chunks()
+                search_response_chunks(search_type, v)
             }
             Err(err) => {
                 guard.mark_finished();

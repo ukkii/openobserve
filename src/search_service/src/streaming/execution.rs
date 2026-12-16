@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 use tracing::Instrument;
 
 use super::{
+    PartitionWarnings,
     sorting::{TopKHeap, order_search_results},
     utils::{calculate_progress_percentage, get_top_k_values},
 };
@@ -151,7 +152,7 @@ pub async fn do_partitioned_search(
     } else {
         None
     };
-    let mut non_ts_has_partial = false;
+    let mut warnings = PartitionWarnings::default();
 
     // The order by for the partitions is the same as the order by in the query
     // unless the query is a dashboard or histogram
@@ -283,9 +284,7 @@ pub async fn do_partitioned_search(
         // Accumulate the result
         if is_non_ts_order_by {
             // Feed directly into the heap — never stores more than k hits in memory
-            if search_res.is_partial {
-                non_ts_has_partial = true;
-            }
+            warnings.record(&search_res, search_type);
             if let Some(ref mut heap) = topk_heap {
                 heap.push_hits(std::mem::take(&mut search_res.hits));
             }
@@ -413,7 +412,7 @@ pub async fn do_partitioned_search(
         final_res.total = final_res.hits.len();
         final_res.size = final_res.total as i64;
 
-        if non_ts_has_partial || !range_error.is_empty() {
+        if warnings.is_partial() || !range_error.is_empty() {
             final_res.is_partial = true;
             if !range_error.is_empty() {
                 final_res.function_error = vec![range_error.clone()];
@@ -447,15 +446,7 @@ pub async fn do_partitioned_search(
 
         accumulated_results.push(SearchResultType::Search(final_res.clone()));
 
-        let response = StreamResponses::SearchResponse {
-            results: final_res,
-            streaming_aggs: false,
-            streaming_id: None,
-            time_offset: TimeOffset {
-                start_time: modified_start_time,
-                end_time: modified_end_time,
-            },
-        };
+        let response = warnings.into_response(final_res, modified_start_time, modified_end_time);
         if sender.send(Ok(response)).await.is_err() {
             log::warn!(
                 "[trace_id {trace_id}] Sender is closed, stop sending non-ts ORDER BY response"
@@ -1099,10 +1090,91 @@ async fn send_partial_search_resp(
 
 #[cfg(test)]
 mod tests {
+    use ::search::{CAPPED_RESULTS_MSG, utils::clear_ui_query_limit_notice};
     use config::meta::sql::OrderBy;
     use tokio::sync::mpsc;
 
     use super::*;
+
+    fn topk_ui_result(partitions: &[Response]) -> Response {
+        let mut warnings = PartitionWarnings::default();
+        for partition in partitions {
+            warnings.record(partition, SearchEventType::UI);
+        }
+        let merged = Response {
+            is_partial: warnings.is_partial(),
+            ..Default::default()
+        };
+        let StreamResponses::SearchResponse { mut results, .. } =
+            warnings.into_response(merged, 1, 2)
+        else {
+            panic!("expected top-k search response");
+        };
+        clear_ui_query_limit_notice(Some(SearchEventType::UI), &mut results);
+        results
+    }
+
+    #[test]
+    fn topk_keeps_cache_and_non_ui_metadata_unchanged() {
+        let capped = Response {
+            is_partial: true,
+            function_error: vec![CAPPED_RESULTS_MSG.into()],
+            ..Default::default()
+        };
+        for search_type in [SearchEventType::UI, SearchEventType::Dashboards] {
+            let mut warnings = PartitionWarnings::default();
+            warnings.record(&capped, search_type);
+            let cached = Response {
+                is_partial: warnings.is_partial(),
+                ..Default::default()
+            };
+            let StreamResponses::SearchResponse { results, .. } =
+                warnings.into_response(cached.clone(), 1, 2)
+            else {
+                panic!("expected top-k search response");
+            };
+            assert!(cached.is_partial);
+            assert!(cached.function_error.is_empty());
+            assert!(results.is_partial);
+            if search_type == SearchEventType::UI {
+                assert_eq!(results.function_error, vec![CAPPED_RESULTS_MSG]);
+            } else {
+                assert!(results.function_error.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn topk_ui_clears_only_the_default_cap() {
+        let capped = Response {
+            is_partial: true,
+            function_error: vec![
+                CAPPED_RESULTS_MSG.into(),
+                PARTIAL_ERROR_RESPONSE_MESSAGE.into(),
+            ],
+            ..Default::default()
+        };
+        let results = topk_ui_result(&[capped.clone(), Response::default(), capped.clone()]);
+        assert!(!results.is_partial);
+        assert!(results.function_error.is_empty());
+
+        for errors in [
+            vec![],
+            vec![PARTIAL_ERROR_RESPONSE_MESSAGE.to_string()],
+            vec!["node timeout".to_string()],
+        ] {
+            let partial = Response {
+                is_partial: true,
+                function_error: errors.clone(),
+                ..Default::default()
+            };
+            for parts in [[capped.clone(), partial.clone()], [partial, capped.clone()]] {
+                let results = topk_ui_result(&parts);
+                assert!(results.is_partial);
+                assert_eq!(results.function_error, errors);
+            }
+        }
+    }
 
     fn slice_with(n: usize) -> Response {
         Response {

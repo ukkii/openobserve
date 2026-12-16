@@ -120,14 +120,18 @@ describe("System Health", () => {
     expect(wrapper.find('[data-test="system-health-loading"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="system-health-empty"]').exists()).toBe(false);
   });
-  it.each([undefined, { hits: [service], is_partial: true }])(
-    "does not present a failed or partial response as healthy (#%#)",
-    async (data) => {
-      if (data) search.mockResolvedValue({ data });
-      else search.mockRejectedValue(new Error("offline"));
-      await show();
-      expect(wrapper.find('[data-test="system-health-error"]').exists()).toBe(true);
-      expect(wrapper.find('[data-test="row"]').exists()).toBe(false);
-    },
-  );
+  it.each([
+    undefined,
+    { hits: [service], is_partial: true },
+    { hits: [service], function_error: ["timeout"] },
+    { hits: [service], is_partial: false, new_start_time: 10, new_end_time: 20 },
+    { hits: [service], new_end_time: 0 },
+  ])("does not present a failed or partial response as healthy (#%#)", async (data) => {
+    if (data) search.mockResolvedValue({ data });
+    else search.mockRejectedValue(new Error("offline"));
+    await show();
+    expect(wrapper.find('[data-test="system-health-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="row"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="detail"]').exists()).toBe(false);
+  });
 });

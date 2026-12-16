@@ -27,7 +27,7 @@ use config::meta::{
 };
 use tokio::sync::mpsc;
 
-use super::process_search_stream_request;
+use super::{PartitionWarnings, process_search_stream_request};
 
 /// Channel depth: the pipeline produces one `SearchResponse` + one `Progress`
 /// event per partition; the consumer only folds, so a small buffer suffices.
@@ -103,6 +103,7 @@ async fn search_stream_collect(
     is_multi_stream_search: bool,
 ) -> Result<Response, infra::errors::Error> {
     let (tx, mut rx) = mpsc::channel(EVENT_CHANNEL_SIZE);
+    let search_type = req.search_type;
 
     tokio::spawn(process_search_stream_request(
         trace_id.to_string(),
@@ -122,13 +123,15 @@ async fn search_stream_collect(
     ));
 
     let mut merged: Option<Response> = None;
+    let mut warnings = PartitionWarnings::default();
     while let Some(event) = rx.recv().await {
         match event {
             Ok(StreamResponses::SearchResponse {
-                results,
+                mut results,
                 streaming_aggs,
                 ..
             }) => {
+                warnings.record_buffered(&mut results, search_type);
                 fold_response(&mut merged, results, streaming_aggs);
             }
             Ok(StreamResponses::Progress { .. }) => {}
@@ -136,6 +139,7 @@ async fn search_stream_collect(
             Ok(StreamResponses::Cancelled) => {
                 if let Some(res) = merged.as_mut() {
                     res.is_partial = true;
+                    warnings.other_partial = true;
                 }
                 break;
             }
@@ -146,7 +150,9 @@ async fn search_stream_collect(
         }
     }
 
-    Ok(merged.unwrap_or_default())
+    let mut results = merged.unwrap_or_default();
+    warnings.apply(&mut results);
+    Ok(results)
 }
 
 /// Fold one per-partition response into the accumulator.
@@ -243,6 +249,35 @@ mod tests {
         assert_eq!(res.hits[0]["cnt"], 25);
         assert_eq!(res.scan_size, 160);
         assert_eq!(res.took, 20);
+    }
+
+    #[test]
+    fn fold_ui_keeps_partition_warnings_when_replacing_or_appending_pages() {
+        for streaming_aggs in [true, false] {
+            let mut merged = None;
+            let mut warnings = PartitionWarnings::default();
+            for mut partition in [
+                Response {
+                    is_partial: true,
+                    function_error: vec!["timeout".into()],
+                    new_start_time: Some(5),
+                    ..Default::default()
+                },
+                Response {
+                    is_partial: true,
+                    function_error: vec![::search::CAPPED_RESULTS_MSG.into()],
+                    ..Default::default()
+                },
+            ] {
+                warnings.record_buffered(&mut partition, Some(SearchEventType::UI));
+                fold_response(&mut merged, partition, streaming_aggs);
+            }
+            let mut res = merged.unwrap();
+            warnings.apply(&mut res);
+            assert!(res.is_partial);
+            assert_eq!(res.function_error, vec!["timeout"]);
+            assert_eq!(res.new_start_time, Some(5));
+        }
     }
 
     #[test]

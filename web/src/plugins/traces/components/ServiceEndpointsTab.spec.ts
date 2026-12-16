@@ -143,15 +143,23 @@ describe("ServiceEndpointsTab", () => {
       errorCondition: "(span_status = 'ERROR' OR try_cast(http_status_code AS INT) >= 500)",
     });
   });
-  it("reports an incomplete service response instead of showing the service as empty", async () => {
-    vi.mocked(searchService.search).mockResolvedValueOnce({
-      data: { is_partial: true, hits },
-    } as Awaited<ReturnType<typeof searchService.search>>);
-    const wrapper = mountTab();
-    await flushPromises();
-    expect(wrapper.find('[data-test="service-endpoints-tab-error"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="service-endpoints-tab-empty"]').exists()).toBe(false);
-  });
+  it.each([
+    { is_partial: true },
+    { function_error: ["timeout"] },
+    { new_start_time: 0 },
+    { new_end_time: 1 },
+  ])(
+    "reports an incomplete service response %j instead of showing the service as empty",
+    async (metadata) => {
+      vi.mocked(searchService.search, { partial: true }).mockResolvedValueOnce({
+        data: { ...metadata, hits },
+      });
+      const wrapper = mountTab();
+      await flushPromises();
+      expect(wrapper.find('[data-test="service-endpoints-tab-error"]').exists()).toBe(true);
+      expect(wrapper.find('[data-test="service-endpoints-tab-empty"]').exists()).toBe(false);
+    },
+  );
 
   it("does not query a stream without span kinds", async () => {
     getStreamMock.mockResolvedValue({ schema: [{ name: "operation_name" }] });

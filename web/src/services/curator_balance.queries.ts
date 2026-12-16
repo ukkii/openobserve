@@ -16,6 +16,7 @@
 import { queryOptions } from "@tanstack/vue-query";
 import { streamSchemaQuery } from "./stream.queries";
 import searchService from "./search";
+import { isIncompleteSearch } from "./search.queries";
 import { curatorBalanceKeys } from "./curator_balance.querykeys";
 import { LIVE_STALE_TIME, NORMAL_STALE_TIME } from "@/composables/query/cachePolicy";
 import { queryClient } from "@/composables/query/queryClient";
@@ -57,7 +58,11 @@ async function sqlHits<T>(
     "ui",
   );
   const data = res?.data;
-  if (!Array.isArray(data?.hits) || data.is_partial || data.hits.length >= MAX_ROWS) {
+  if (
+    !Array.isArray(data?.hits) ||
+    isIncompleteSearch(data, start, end) ||
+    data.hits.length >= MAX_ROWS
+  ) {
     throw new Error("Incomplete traffic balance data");
   }
   return data.hits;

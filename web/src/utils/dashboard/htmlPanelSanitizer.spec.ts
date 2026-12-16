@@ -77,6 +77,21 @@ describe("htmlPanelSanitizer", () => {
   });
 
   describe("sanitizeHtmlPanel", () => {
+    it("returns an empty fragment when DOMPurify returns no fragment", ({ onTestFinished }) => {
+      const purifier: {
+        sanitize(html: string, config: { RETURN_DOM_FRAGMENT: true }): DocumentFragment | null;
+      } = htmlPanelPurifier;
+      const sanitize = vi.spyOn(purifier, "sanitize").mockReturnValueOnce(null);
+      onTestFinished(() => sanitize.mockRestore());
+      const onRefusedEmbed = vi.fn();
+
+      const fragment = sanitizeHtmlPanel("<iframe></iframe>", "#panel", onRefusedEmbed);
+
+      expect(fragment).toBeInstanceOf(DocumentFragment);
+      expect(fragment.childNodes).toHaveLength(0);
+      expect(onRefusedEmbed).not.toHaveBeenCalled();
+    });
+
     it("scopes author CSS and strips scripts", () => {
       const out = render("<style>.big { color: red; }</style><script>alert(1)</script><p>ok</p>");
 

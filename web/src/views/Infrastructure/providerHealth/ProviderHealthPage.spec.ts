@@ -140,6 +140,8 @@ describe("Provider health", () => {
   it.each([
     { is_partial: true, hits: [hit] },
     { function_error: ["incomplete"], hits: [] },
+    { new_start_time: 0, hits: [hit] },
+    { new_end_time: 2, hits: [hit] },
     { hits: [{ provider: "pr-x" }] },
   ])("refuses incomplete results and retries", async (data) => {
     search.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data: { hits: [hit] } });

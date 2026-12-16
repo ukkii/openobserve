@@ -13,7 +13,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import DOMPurify from "dompurify";
 
 import { raw, type TranslateFn } from "@/types/i18n";
 
@@ -238,6 +239,16 @@ describe("processHtmlBlock", () => {
   });
 
   describe("strict (read-only) profile", () => {
+    it("renders nothing when DOMPurify returns no fragment", ({ onTestFinished }) => {
+      const purifier: {
+        sanitize(html: string, config: { RETURN_DOM_FRAGMENT: true }): DocumentFragment | null;
+      } = DOMPurify;
+      const sanitize = vi.spyOn(purifier, "sanitize").mockReturnValueOnce(null);
+      onTestFinished(() => sanitize.mockRestore());
+
+      expect(processHtmlBlock("<p>unparsed</p>", true)).toBe("");
+    });
+
     it("drops remote images but keeps inline ones", () => {
       const html = processHtmlBlock(
         '<img src="https://x.example/a.png"><img src="data:image/png;base64,AAAA">',

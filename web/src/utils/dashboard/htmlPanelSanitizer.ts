@@ -59,6 +59,7 @@ export const sanitizeHtmlPanel = (
     FORCE_BODY: true,
     RETURN_DOM_FRAGMENT: true,
   });
+  if (fragment === null) return document.createDocumentFragment();
 
   fragment.querySelectorAll("style").forEach((styleEl) => {
     styleEl.textContent = escapeStyleText(

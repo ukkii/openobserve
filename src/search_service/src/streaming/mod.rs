@@ -20,7 +20,9 @@
 
 use std::{collections::HashMap, ops::ControlFlow, time::Instant};
 
-use ::search::{AuditContext, SearchResultType};
+use ::search::{
+    AuditContext, CAPPED_RESULTS_MSG, SearchResultType, utils::is_only_query_limit_notice,
+};
 #[cfg(feature = "enterprise")]
 use audit::audit;
 use config::{
@@ -28,7 +30,9 @@ use config::{
     meta::{
         dashboards::usage_report::DashboardInfo,
         function::{RESULT_ARRAY, VRLResultResolver},
-        search::{Request, SearchEventType, StreamResponses, TimeOffset, ValuesEventContext},
+        search::{
+            Request, Response, SearchEventType, StreamResponses, TimeOffset, ValuesEventContext,
+        },
         sql::OrderBy,
         stream::StreamType,
     },
@@ -77,6 +81,83 @@ pub use cache::{
 };
 pub use execution::do_partitioned_search;
 pub use sorting::order_search_results;
+
+#[derive(Default)]
+struct PartitionWarnings {
+    capped: bool,
+    other_partial: bool,
+    errors: Vec<String>,
+    new_start_time: Option<i64>,
+    new_end_time: Option<i64>,
+}
+
+impl PartitionWarnings {
+    fn record(&mut self, partition: &Response, search_type: SearchEventType) {
+        if search_type != SearchEventType::UI {
+            self.other_partial |= partition.is_partial;
+            return;
+        }
+        self.new_start_time = partition.new_start_time.or(self.new_start_time);
+        self.new_end_time = partition.new_end_time.or(self.new_end_time);
+        if is_only_query_limit_notice(&partition.function_error) {
+            if partition.new_start_time.is_some() || partition.new_end_time.is_some() {
+                self.other_partial |= partition.is_partial;
+            } else {
+                self.capped |= partition.is_partial;
+            }
+            return;
+        }
+        self.other_partial |= partition.is_partial;
+        for error in &partition.function_error {
+            if !self.errors.contains(error) {
+                self.errors.push(error.clone());
+            }
+        }
+    }
+
+    fn is_partial(&self) -> bool {
+        self.capped || self.other_partial
+    }
+
+    fn record_buffered(&mut self, partition: &mut Response, search_type: Option<SearchEventType>) {
+        if search_type == Some(SearchEventType::UI) {
+            self.record(partition, SearchEventType::UI);
+            partition.function_error.clear();
+        }
+    }
+
+    fn apply(self, results: &mut Response) {
+        results.is_partial |= self.is_partial();
+        results.new_start_time = self.new_start_time.or(results.new_start_time);
+        results.new_end_time = self.new_end_time.or(results.new_end_time);
+        for error in self.errors {
+            if !results.function_error.contains(&error) {
+                results.function_error.push(error);
+            }
+        }
+        if self.capped && !self.other_partial && results.function_error.is_empty() {
+            results.function_error.push(CAPPED_RESULTS_MSG.to_string());
+        }
+    }
+
+    fn into_response(
+        self,
+        mut results: Response,
+        start_time: i64,
+        end_time: i64,
+    ) -> StreamResponses {
+        self.apply(&mut results);
+        StreamResponses::SearchResponse {
+            results,
+            streaming_aggs: false,
+            streaming_id: None,
+            time_offset: TimeOffset {
+                start_time,
+                end_time,
+            },
+        }
+    }
+}
 
 /// Main function to process search stream requests
 #[allow(clippy::too_many_arguments)]
@@ -928,7 +1009,8 @@ pub async fn process_search_stream_request_multi(
             // Buffer for collecting hits when we need post-hoc VRL
             let mut buffered_hits: Vec<json::Value> = Vec::new();
             // Keep the last response metadata for sending VRL results later
-            let mut last_response_meta: Option<config::meta::search::Response> = None;
+            let mut last_response_meta = None;
+            let mut warnings = PartitionWarnings::default();
 
             // Forward results from this query to the main sender, prefixed with query info
             while let Some(result) = query_receiver.recv().await {
@@ -949,6 +1031,7 @@ pub async fn process_search_stream_request_multi(
                                         "[HTTP2_STREAM_MULTI trace_id {query_trace_id}] Buffered {batch_size} hits for query {query_index}, total buffered: {}",
                                         buffered_hits.len()
                                     );
+                                    warnings.record_buffered(&mut results, query_search_type);
                                     last_response_meta = Some(results);
                                 } else {
                                     // Stream directly with query_index
@@ -1001,6 +1084,9 @@ pub async fn process_search_stream_request_multi(
                 last_response_meta.is_some()
             );
 
+            if let Some(meta) = &mut last_response_meta {
+                warnings.apply(meta);
+            }
             (query_index, buffered_hits, last_response_meta)
         });
 
@@ -1093,6 +1179,7 @@ pub async fn process_search_stream_request_multi(
                 input_fn,
                 &mut buffered_results,
                 total_queries,
+                search_type,
                 &sender,
             )
             .await;
@@ -1149,6 +1236,7 @@ fn compute_vrl_responses(
         Option<config::meta::search::Response>,
     )>,
     total_queries: usize,
+    search_type: Option<SearchEventType>,
 ) -> Vec<config::meta::search::Response> {
     let input_fn = input_fn.trim().to_string();
     let apply_over_hits = RESULT_ARRAY.is_match(&input_fn);
@@ -1202,7 +1290,10 @@ fn compute_vrl_responses(
                         meta.unwrap_or_else(|| config::meta::search::Response::new(0, 0));
                     resp.hits = hits;
                     resp.query_index = Some(qi);
-                    resp.function_error = vec![err.to_string()];
+                    if search_type != Some(SearchEventType::UI) {
+                        resp.function_error.clear();
+                    }
+                    resp.function_error.push(err.to_string());
                     resp
                 })
                 .collect();
@@ -1343,10 +1434,17 @@ async fn apply_vrl_to_multi_results(
         Option<config::meta::search::Response>,
     )>,
     total_queries: usize,
+    search_type: Option<SearchEventType>,
     sender: &mpsc::Sender<Result<StreamResponses, infra::errors::Error>>,
 ) {
-    let responses =
-        compute_vrl_responses(trace_id, org_id, input_fn, buffered_results, total_queries);
+    let responses = compute_vrl_responses(
+        trace_id,
+        org_id,
+        input_fn,
+        buffered_results,
+        total_queries,
+        search_type,
+    );
 
     // Send the pre-built responses asynchronously (no !Send types in scope)
     for resp in responses {
@@ -1379,19 +1477,170 @@ async fn apply_vrl_to_multi_results(
 
 #[cfg(test)]
 mod tests {
+    use ::search::{CAPPED_RESULTS_MSG, utils::search_response_chunks};
     use config::{
-        meta::search::{Response, StreamResponses},
+        meta::search::{Response, SearchEventType, StreamResponses},
         utils::json,
     };
     use tokio::sync::mpsc;
     use tracing_subscriber::Registry;
 
     use super::{
-        apply_vrl_to_multi_results, process_search_stream_request,
+        PartitionWarnings, apply_vrl_to_multi_results, process_search_stream_request,
         process_search_stream_request_multi,
     };
 
     type StreamItem = Result<StreamResponses, infra::errors::Error>;
+
+    fn buffered_meta(partitions: Vec<Response>, search_type: SearchEventType) -> Response {
+        let mut warnings = PartitionWarnings::default();
+        let mut last = Response::default();
+        for mut partition in partitions {
+            warnings.record_buffered(&mut partition, Some(search_type));
+            last = partition;
+        }
+        warnings.apply(&mut last);
+        last
+    }
+
+    #[tokio::test]
+    async fn buffered_vrl_keeps_partial_metadata_in_serialized_results() {
+        let capped = Response {
+            is_partial: true,
+            function_error: vec![CAPPED_RESULTS_MSG.into()],
+            ..Default::default()
+        };
+        let partial = Response {
+            is_partial: true,
+            function_error: vec!["node timeout".into()],
+            new_start_time: Some(31),
+            new_end_time: Some(99),
+            ..Default::default()
+        };
+        let sequences = [
+            vec![partial.clone(), capped.clone()],
+            vec![capped.clone(), partial.clone(), Response::default()],
+            vec![
+                partial.clone(),
+                Response::default(),
+                partial,
+                capped.clone(),
+            ],
+            vec![
+                Response {
+                    is_partial: true,
+                    ..Default::default()
+                },
+                capped.clone(),
+            ],
+            vec![capped],
+        ];
+        let query_count = sequences.len();
+        let mut buffered = sequences
+            .into_iter()
+            .enumerate()
+            .map(|(index, sequence)| {
+                (
+                    index,
+                    vec![json::json!({"id": index})],
+                    Some(buffered_meta(sequence, SearchEventType::UI)),
+                )
+            })
+            .collect();
+        let (tx, mut rx) = mpsc::channel(query_count);
+        apply_vrl_to_multi_results(
+            "test",
+            "",
+            "#ResultArray# \n. = array!(.)\n.",
+            &mut buffered,
+            query_count,
+            Some(SearchEventType::UI),
+            &tx,
+        )
+        .await;
+        drop(tx);
+        for index in 0..query_count {
+            let response = rx.recv().await.unwrap().unwrap();
+            let chunk = search_response_chunks(Some(SearchEventType::UI), response)
+                .next()
+                .unwrap()
+                .unwrap();
+            let text = std::str::from_utf8(&chunk).unwrap();
+            let data = text
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(data).unwrap();
+            let result = &metadata["results"];
+            assert_eq!(result["query_index"], index);
+            assert_eq!(result["is_partial"], index != 4);
+            if index < 3 {
+                assert_eq!(result["function_error"], json::json!(["node timeout"]));
+                assert_eq!(result["new_start_time"], 31);
+                assert_eq!(result["new_end_time"], 99);
+            } else {
+                assert!(result.get("function_error").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn buffered_vrl_retains_adjustments_but_leaves_dashboard_metadata_alone() {
+        let partitions = vec![
+            Response {
+                is_partial: true,
+                new_start_time: Some(5),
+                ..Default::default()
+            },
+            Response {
+                new_end_time: Some(30),
+                ..Default::default()
+            },
+            Response {
+                size: 15,
+                ..Default::default()
+            },
+        ];
+        let ui = buffered_meta(partitions.clone(), SearchEventType::UI);
+        assert!(ui.is_partial);
+        assert_eq!(ui.new_start_time, Some(5));
+        assert_eq!(ui.new_end_time, Some(30));
+        assert_eq!(ui.size, 15);
+        let dashboard = buffered_meta(partitions, SearchEventType::Dashboards);
+        assert!(!dashboard.is_partial);
+        assert!(dashboard.new_start_time.is_none());
+        assert!(dashboard.new_end_time.is_none());
+        assert_eq!(dashboard.size, 15);
+    }
+
+    #[tokio::test]
+    async fn buffered_vrl_compile_error_preserves_ui_partition_warning() {
+        let (tx, rx) = mpsc::channel(1);
+        let mut buffered = vec![(
+            0,
+            vec![],
+            Some(Response {
+                is_partial: true,
+                function_error: vec!["timeout".into()],
+                ..Default::default()
+            }),
+        )];
+        apply_vrl_to_multi_results(
+            "test",
+            "",
+            "#ResultArray# \ninvalid_vrl!!!",
+            &mut buffered,
+            1,
+            Some(SearchEventType::UI),
+            &tx,
+        )
+        .await;
+        drop(tx);
+        let responses = collect_responses(rx).await;
+        assert!(responses[0].is_partial);
+        assert_eq!(responses[0].function_error.len(), 2);
+        assert_eq!(responses[0].function_error[0], "timeout");
+    }
 
     fn full_channel() -> (mpsc::Sender<StreamItem>, mpsc::Receiver<StreamItem>) {
         let (tx, rx) = mpsc::channel(1);
@@ -1447,7 +1696,7 @@ for_each(result) -> |_idx, query_hits| {
             ),
         ];
 
-        apply_vrl_to_multi_results("test-trace", "", vrl_fn, &mut buffered, 2, &tx).await;
+        apply_vrl_to_multi_results("test-trace", "", vrl_fn, &mut buffered, 2, None, &tx).await;
         drop(tx);
 
         let responses = collect_responses(rx).await;
@@ -1485,7 +1734,8 @@ for_each(result) -> |_idx, query_hits| {
             ),
         ];
 
-        apply_vrl_to_multi_results("test-trace", "", invalid_vrl, &mut buffered, 2, &tx).await;
+        apply_vrl_to_multi_results("test-trace", "", invalid_vrl, &mut buffered, 2, None, &tx)
+            .await;
         drop(tx);
 
         let responses = collect_responses(rx).await;
@@ -1524,7 +1774,7 @@ for_each(result) -> |_idx, query_hits| {
             (1, vec![json::json!({"q": 1})], Some(Response::new(0, 10))),
         ];
 
-        apply_vrl_to_multi_results("test-trace", "", vrl_fn, &mut buffered, 3, &tx).await;
+        apply_vrl_to_multi_results("test-trace", "", vrl_fn, &mut buffered, 3, None, &tx).await;
         drop(tx);
 
         let responses = collect_responses(rx).await;
@@ -1563,7 +1813,7 @@ for_each(result) -> |_idx, query_hits| {
             ),
         ];
 
-        apply_vrl_to_multi_results("test-trace", "", vrl_fn, &mut buffered, 2, &tx).await;
+        apply_vrl_to_multi_results("test-trace", "", vrl_fn, &mut buffered, 2, None, &tx).await;
         drop(tx);
 
         let responses = collect_responses(rx).await;

@@ -50,9 +50,51 @@ describe("traffic reads", () => {
     );
   });
 
-  it("rejects partial data instead of reporting a false imbalance", async () => {
-    search.mockResolvedValueOnce({ data: { hits: [], is_partial: true } });
-    await expect(client().fetchQuery(curatorMinutesQuery("acme", "api", 1, 2))).rejects.toThrow();
+  it.each([
+    { is_partial: true },
+    { is_partial: false, function_error: ["Incomplete result"] },
+    { new_start_time: 0 },
+    { new_end_time: 1 },
+  ])("rejects incomplete traffic data %j without caching a result", async (metadata) => {
+    search.mockResolvedValueOnce({ data: { hits: [], ...metadata } });
+    const queries = client();
+    const options = curatorMinutesQuery("acme", "api", 1, 2);
+    await expect(queries.fetchQuery(options)).rejects.toThrow("Incomplete traffic balance data");
+    expect(queries.getQueryData(options.queryKey)).toBeUndefined();
+  });
+
+  it("accepts an unchanged microsecond interval and empty warnings", async () => {
+    const start = 1_798_000_000_000_000;
+    const end = start + 900_000_000;
+    search.mockResolvedValueOnce({
+      data: {
+        hits: [],
+        is_partial: false,
+        function_error: [],
+        new_start_time: start,
+        new_end_time: end,
+      },
+    });
+    expect(await client().fetchQuery(balanceServicesQuery("acme", start, end))).toEqual([]);
+  });
+
+  it("refetches incomplete join chunks instead of caching an empty matrix", async () => {
+    search.mockClear().mockResolvedValueOnce({ data: { hits: [], new_end_time: 1 } });
+    const options = curatorMatrixQuery("retry", "api", 1, 2);
+    const queries = client();
+    await expect(queries.fetchQuery(options)).rejects.toThrow("Incomplete traffic balance data");
+    search.mockResolvedValueOnce({ data: { hits: [] } });
+    expect(await queries.fetchQuery(options)).toEqual([]);
+    expect(search).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects warnings on service discovery even when the response has hits", async () => {
+    search.mockResolvedValueOnce({
+      data: { hits: [{ service_name: "api" }], function_error: ["timeout"] },
+    });
+    await expect(client().fetchQuery(balanceServicesQuery("acme", 10, 20))).rejects.toThrow(
+      "Incomplete traffic balance data",
+    );
   });
 
   it("stops scheduling further joins if a chunk cannot be loaded", async () => {

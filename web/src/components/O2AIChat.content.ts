@@ -295,6 +295,8 @@ const SHARED_LINK_REL = "noopener noreferrer nofollow";
 /** Sanitize with the read-only profile: inline (data:) images only, no styles, links that leak nothing. */
 export function sanitizeStrict(content: string): string {
   const fragment = DOMPurify.sanitize(content, { ...STRICT_PURIFY, RETURN_DOM_FRAGMENT: true });
+  if (fragment === null) return "";
+
   fragment.querySelectorAll("img").forEach((img) => {
     if (!/^data:image\//i.test(img.getAttribute("src") ?? "")) img.remove();
   });

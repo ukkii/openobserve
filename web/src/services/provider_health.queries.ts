@@ -18,6 +18,7 @@ import { z } from "zod";
 import { LIVE_STALE_TIME } from "@/composables/query/cachePolicy";
 import { orgKey } from "@/composables/query/keys";
 import searchService from "./search";
+import { isIncompleteSearch } from "./search.queries";
 
 export const PROVIDER_STREAM = "default";
 export const PROVIDER_HTTP = "span_kind = '3' AND operation_name LIKE 'HTTP CLIENT %'";
@@ -70,8 +71,7 @@ export const providerHealthQuery = (org: string, start: number, end: number) =>
         page_type: "traces",
         signal,
       });
-      if (data?.is_partial || data?.function_error?.length)
-        throw new Error("Incomplete provider query");
+      if (isIncompleteSearch(data, start, end)) throw new Error("Incomplete provider query");
       return z.array(providerRow).parse(data?.hits);
     },
   });

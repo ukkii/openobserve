@@ -162,6 +162,8 @@ describe("Problem endpoints", () => {
   it.each([
     { hits: [], is_partial: true },
     { hits: [row], function_error: ["timeout"] },
+    { hits: [row], new_start_time: 0 },
+    { hits: [row], new_end_time: 3 },
     {},
     { hits: [{ errors: 1 }] },
   ])("blocks incomplete searches and alert creation", async (data) => {

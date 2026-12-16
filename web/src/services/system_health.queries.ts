@@ -17,6 +17,7 @@ import { queryOptions } from "@tanstack/vue-query";
 import { LIVE_STALE_TIME } from "@/composables/query/cachePolicy";
 import { orgKey } from "@/composables/query/keys";
 import searchService from "./search";
+import { isIncompleteSearch } from "./search.queries";
 
 const LIMIT = 500;
 const SQL = `SELECT service_name, count(*) AS total_requests,
@@ -63,7 +64,7 @@ export const systemHealthQuery = (org: string) =>
         page_type: "traces",
         signal,
       });
-      if (!Array.isArray(data?.hits) || data.is_partial || data.function_error?.length) {
+      if (!Array.isArray(data?.hits) || isIncompleteSearch(data, startTime, endTime)) {
         throw new Error("Missing or incomplete server span statistics");
       }
       const hits: ServiceHit[] = data.hits;

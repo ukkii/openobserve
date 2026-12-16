@@ -19,7 +19,10 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-use config::meta::search::{PARTIAL_ERROR_RESPONSE_MESSAGE, ScanStats};
+use config::meta::search::{
+    PARTIAL_ERROR_RESPONSE_MESSAGE, Response, ScanStats, SearchEventType, StreamResponseChunks,
+    StreamResponses,
+};
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanVisitor};
 use infra::runtime::DATAFUSION_RUNTIME;
 use sqlparser::ast::{BinaryOperator, Expr};
@@ -224,11 +227,177 @@ pub fn is_permissable_function_error(function_error: &[String]) -> bool {
     })
 }
 
+pub fn is_only_query_limit_notice(function_error: &[String]) -> bool {
+    let mut capped = false;
+    for line in function_error
+        .iter()
+        .flat_map(|e| e.lines())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        if line == CAPPED_RESULTS_MSG {
+            capped = true;
+        } else if line != PARTIAL_ERROR_RESPONSE_MESSAGE {
+            return false;
+        }
+    }
+    capped
+}
+
+pub fn clear_ui_query_limit_notice(search_type: Option<SearchEventType>, res: &mut Response) {
+    if search_type == Some(SearchEventType::UI) && is_only_query_limit_notice(&res.function_error) {
+        res.function_error.clear();
+        res.is_partial = false;
+    }
+}
+
+pub fn search_response_chunks(
+    search_type: Option<SearchEventType>,
+    mut response: StreamResponses,
+) -> StreamResponseChunks {
+    if let StreamResponses::SearchResponse { results, .. } = &mut response {
+        clear_ui_query_limit_notice(search_type, results);
+    }
+    response.to_chunks()
+}
+
 #[cfg(test)]
 mod tests {
+    use config::meta::search::TimeOffset;
     use sqlparser::ast::{BinaryOperator, Expr, Ident, Value};
 
     use super::*;
+
+    #[test]
+    fn multi_stream_query_limit_notice_is_normalized_before_chunking() {
+        for (search_type, warning, partial) in [
+            (SearchEventType::UI, CAPPED_RESULTS_MSG, false),
+            (SearchEventType::UI, "node timeout", true),
+            (SearchEventType::Dashboards, CAPPED_RESULTS_MSG, true),
+        ] {
+            let response = StreamResponses::SearchResponse {
+                results: Response {
+                    query_index: Some(3),
+                    is_partial: true,
+                    function_error: vec![warning.to_string()],
+                    ..Default::default()
+                },
+                streaming_aggs: false,
+                streaming_id: None,
+                time_offset: TimeOffset {
+                    start_time: 1,
+                    end_time: 2,
+                },
+            };
+            let chunk = search_response_chunks(Some(search_type), response)
+                .next()
+                .unwrap()
+                .unwrap();
+            let text = std::str::from_utf8(&chunk).unwrap();
+            let data = text
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(data).unwrap();
+            let results = &metadata["results"];
+            assert_eq!(results["query_index"], 3);
+            assert_eq!(results["is_partial"], partial);
+            if partial {
+                assert_eq!(results["function_error"][0], warning);
+            } else {
+                assert!(results.get("function_error").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn query_limit_notice_needs_the_cap() {
+        assert!(is_only_query_limit_notice(
+            &[CAPPED_RESULTS_MSG.to_string()]
+        ));
+        assert!(is_only_query_limit_notice(&[
+            CAPPED_RESULTS_MSG.to_string(),
+            PARTIAL_ERROR_RESPONSE_MESSAGE.to_string(),
+        ]));
+        assert!(!is_only_query_limit_notice(&[]));
+        assert!(!is_only_query_limit_notice(&[" ".to_string()]));
+        assert!(!is_only_query_limit_notice(&[
+            PARTIAL_ERROR_RESPONSE_MESSAGE.to_string()
+        ]));
+    }
+
+    #[test]
+    fn query_limit_notice_rejects_a_real_error_joined_to_the_cap() {
+        let joined = format!("parquet not found\n{CAPPED_RESULTS_MSG}");
+        assert!(!is_only_query_limit_notice(&[joined]));
+        assert!(!is_only_query_limit_notice(&[
+            CAPPED_RESULTS_MSG.to_string(),
+            "node timeout".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn query_limit_notice_preserves_extra_text_on_either_line() {
+        for warning in [
+            format!("{CAPPED_RESULTS_MSG}; node timeout"),
+            format!("{CAPPED_RESULTS_MSG}\n{PARTIAL_ERROR_RESPONSE_MESSAGE}; node timeout"),
+        ] {
+            assert!(!is_only_query_limit_notice(&[warning]));
+        }
+        assert!(is_only_query_limit_notice(&[format!(
+            "  {CAPPED_RESULTS_MSG}\r\n  \n {PARTIAL_ERROR_RESPONSE_MESSAGE} "
+        )]));
+    }
+
+    #[test]
+    fn query_limit_notice_leaves_clean_ui_and_capped_non_ui_unchanged() {
+        let mut clean = Response::default();
+        clear_ui_query_limit_notice(Some(SearchEventType::UI), &mut clean);
+        assert!(!clean.is_partial);
+        assert!(clean.function_error.is_empty());
+
+        for search_type in [Some(SearchEventType::Dashboards), None] {
+            let mut capped = Response {
+                is_partial: true,
+                function_error: vec![CAPPED_RESULTS_MSG.to_string()],
+                ..Default::default()
+            };
+            clear_ui_query_limit_notice(search_type, &mut capped);
+            assert!(capped.is_partial);
+            assert_eq!(capped.function_error, vec![CAPPED_RESULTS_MSG]);
+        }
+    }
+
+    #[test]
+    fn ui_cleanup_keeps_real_partial_results() {
+        let mut capped = Response {
+            is_partial: true,
+            function_error: vec![
+                CAPPED_RESULTS_MSG.to_string(),
+                PARTIAL_ERROR_RESPONSE_MESSAGE.to_string(),
+            ],
+            ..Default::default()
+        };
+        clear_ui_query_limit_notice(Some(SearchEventType::UI), &mut capped);
+        assert!(!capped.is_partial);
+        assert!(capped.function_error.is_empty());
+
+        let mut partial = Response {
+            is_partial: true,
+            function_error: vec![PARTIAL_ERROR_RESPONSE_MESSAGE.to_string()],
+            ..Default::default()
+        };
+        clear_ui_query_limit_notice(Some(SearchEventType::UI), &mut partial);
+        assert!(partial.is_partial);
+        assert_eq!(partial.function_error, vec![PARTIAL_ERROR_RESPONSE_MESSAGE]);
+
+        let mut unlabelled = Response {
+            is_partial: true,
+            ..Default::default()
+        };
+        clear_ui_query_limit_notice(Some(SearchEventType::UI), &mut unlabelled);
+        assert!(unlabelled.is_partial);
+    }
 
     #[test]
     fn test_is_cachable_function_error() {

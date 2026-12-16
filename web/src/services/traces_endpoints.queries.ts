@@ -17,6 +17,7 @@ import { queryOptions } from "@tanstack/vue-query";
 import { z } from "zod";
 import { streamSchemaQuery } from "./stream.queries";
 import searchService from "./search";
+import { isIncompleteSearch } from "./search.queries";
 import { orgKey } from "@/composables/query/keys";
 import { MEDIUM_STALE_TIME } from "@/composables/query/cachePolicy";
 import {
@@ -73,8 +74,7 @@ async function searchHits(
     page_type: "traces",
     signal,
   });
-  if (res.data?.is_partial || res.data?.function_error?.length)
-    throw new Error("Incomplete endpoint search");
+  if (isIncompleteSearch(res.data, startUs, endUs)) throw new Error("Incomplete endpoint search");
   return res.data?.hits;
 }
 
