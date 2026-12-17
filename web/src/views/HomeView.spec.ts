@@ -53,6 +53,10 @@ vi.mock("@/views/OverviewTab.vue", () => ({
 vi.mock("@/views/SystemHealthTab.vue", () => ({
   default: { name: "SystemHealthTab", template: '<div data-test="system-health" />' },
 }));
+vi.mock("@/views/PurchaseMonitorTab.vue", () => ({
+  __esModule: true,
+  default: { name: "PurchaseMonitorTab", template: '<div data-test="purchase-monitor" />' },
+}));
 vi.mock("@/views/UsageTab.vue", () => ({
   default: { name: "UsageTab", template: '<div data-test="usage-tab-stub" />' },
 }));
@@ -92,6 +96,10 @@ describe("HomeView", () => {
   const setFlag = (on: boolean) =>
     store.commit("setConfig", { ...originalZoConfig, restricted_routes_on_empty_data: on });
   const openTab = (tab: string) => localStorage.setItem("o2_home_active_tab", tab);
+  const tabIds = () =>
+    wrapper
+      .findAll('[data-test^="home-tab-"]:not([data-test="home-tab-bar"])')
+      .map((el) => el.attributes("data-test"));
   const has = (testId: string) => wrapper.find(`[data-test="${testId}"]`).exists();
 
   beforeEach(() => {
@@ -113,6 +121,47 @@ describe("HomeView", () => {
     vi.restoreAllMocks();
   });
 
+  it("adds the monitor after health only in OSS and mounts it only for the active org", async () => {
+    setFlag(false);
+    config.isEnterprise = "false";
+    wrapper = mountHome();
+    expect(tabIds()).toEqual(["home-tab-health", "home-tab-purchases", "home-tab-usage"]);
+    expect(has("purchase-monitor")).toBe(false);
+    await wrapper.get('[data-test="home-tab-purchases"]').trigger("mousedown", { button: 0 });
+    await vi.dynamicImportSettled();
+    const previous = wrapper.get('[data-test="purchase-monitor"]').element;
+    const original = store.state.selectedOrganization;
+    store.commit("setSelectedOrganization", { ...original, identifier: "other" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="purchase-monitor"]').element).not.toBe(previous);
+    store.commit("setSelectedOrganization", original);
+  });
+
+  it("keeps the saved order and active tab when adding the monitor", () => {
+    setFlag(false);
+    config.isEnterprise = "false";
+    localStorage.setItem("o2_home_tab_order", JSON.stringify(["usage", "health"]));
+    openTab("usage");
+    wrapper = mountHome();
+    expect(has("usage-tab-stub")).toBe(true);
+    expect(tabIds()).toEqual(["home-tab-usage", "home-tab-health", "home-tab-purchases"]);
+  });
+
+  it.each(["pending", "forbidden", "status", "none"])(
+    "gates saved purchases on first data (%s)",
+    async (layout) => {
+      config.isEnterprise = "false";
+      setFlag(true);
+      panel.layout = layout;
+      openTab("purchases");
+      wrapper = mountHome();
+      await vi.dynamicImportSettled();
+      expect(has("first-data-panel-stub")).toBe(true);
+      expect(has("purchase-monitor")).toBe(layout === "none");
+      expect(has("system-health")).toBe(false);
+    },
+  );
+
   describe("with the empty-data flag off", () => {
     beforeEach(() => setFlag(false));
 
@@ -130,6 +179,7 @@ describe("HomeView", () => {
       wrapper = mountHome();
 
       expect(has("overview-tab-stub")).toBe(true);
+      expect(has("home-tab-purchases")).toBe(false);
       expect(has("first-data-panel-stub")).toBe(false);
       expect(has("first-data-panel")).toBe(false);
     });

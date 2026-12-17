@@ -179,6 +179,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             </HomeNoDataState>
           </div>
           <SystemHealthTab v-else-if="activeHomeTab === 'health'" />
+          <PurchaseMonitorTab
+            v-else-if="activeHomeTab === 'purchases'"
+            :key="store.state.selectedOrganization?.identifier"
+            :org-id="store.state.selectedOrganization?.identifier"
+          />
           <div v-else-if="activeHomeTab === 'overview'" class="min-h-0 flex-1 overflow-hidden">
             <OverviewTab />
           </div>
@@ -195,6 +200,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           </div>
 
           <SystemHealthTab v-if="activeHomeTab === 'health'" />
+          <PurchaseMonitorTab
+            v-else-if="activeHomeTab === 'purchases'"
+            :key="store.state.selectedOrganization?.identifier"
+            :org-id="store.state.selectedOrganization?.identifier"
+          />
           <div v-else-if="activeHomeTab === 'usage'" class="-mx-2.5 min-h-0 flex-1 overflow-hidden">
             <UsageTab />
           </div>
@@ -218,7 +228,16 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script lang="ts">
-import { computed, defineComponent, inject, ref, watch, onMounted, onUnmounted } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  defineComponent,
+  inject,
+  ref,
+  watch,
+  onMounted,
+  onUnmounted,
+} from "vue";
 import { useI18nTyped } from "@/types/i18n";
 import { useStore } from "vuex";
 import { useRouter } from "vue-router";
@@ -274,6 +293,7 @@ export default defineComponent({
         tabs.push({ id: "overview", label: t("home.tabOverview") });
       } else {
         tabs.push({ id: "health", label: t("home.health.tab") });
+        tabs.push({ id: "purchases", label: t("home.purchases.tab") });
       }
       tabs.push({ id: "usage", label: t("home.tabUsage") });
       // Append the org home dashboard as a single tab (if set).
@@ -447,7 +467,9 @@ export default defineComponent({
     const mobileChatsOpen = ref(false);
 
     const flagOn = computed(() => store.state.zoConfig?.restricted_routes_on_empty_data === true);
-    const isDataTab = computed(() => ["health", "overview", "usage"].includes(activeHomeTab.value));
+    const isDataTab = computed(() =>
+      ["health", "purchases", "overview", "usage"].includes(activeHomeTab.value),
+    );
     const arrived = ref<FirstEventResult>();
     const openArrived = () => {
       const r = arrived.value;
@@ -489,6 +511,7 @@ export default defineComponent({
     OverviewTab,
     UsageTab,
     SystemHealthTab,
+    PurchaseMonitorTab: defineAsyncComponent(() => import("@/views/PurchaseMonitorTab.vue")),
     O2AIChat,
     HomeChatHistory,
     OTabs,
