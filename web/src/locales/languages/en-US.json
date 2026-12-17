@@ -16265,7 +16265,12 @@
         "viewTrace": "View trace",
         "scope": "Matched CLIENT spans in traces with one SERVER span for this service. Trace counts are distinct per dependency. A trace can include several dependencies.",
         "unsupported": "This stream lacks the trace or inferred dependency fields needed for matching.",
-        "empty": "No identified client dependencies matched this endpoint in either period.",
+        "empty": "No matching dependencies in either period",
+        "emptyDetail": "Only identified CLIENT spans in traces with exactly one SERVER span for this service are included.",
+        "openEndpointTrace": "View slowest trace",
+        "openPreviousTrace": "Slowest trace · previous",
+        "traceMissing": "No endpoint trace found for this period.",
+        "traceFailed": "Could not load the endpoint trace.",
         "error": "Could not load a complete dependency comparison.",
         "limit": "More than {limit} dependencies. Choose a shorter period to compare them."
       },

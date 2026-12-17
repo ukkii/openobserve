@@ -17,7 +17,7 @@ import { QueryClient } from "@tanstack/vue-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import searchService from "./search";
 import streamService from "./stream";
-import { dependencyQuery } from "./performance_dependencies.queries";
+import { dependencyQuery, endpointTraceQuery } from "./performance_dependencies.queries";
 import { regressionSchemaKey, type RegressionRow } from "./performance_regression.queries";
 
 vi.mock("./search", () => ({ default: { search: vi.fn() } }));
@@ -60,6 +60,7 @@ const hit = {
   slow_traces: 2,
   other_traces: 1,
   sample_trace: id,
+  eligible_count: 3,
 };
 
 beforeEach(() => {
@@ -69,8 +70,8 @@ beforeEach(() => {
 });
 
 describe("dependency queries", () => {
-  it("uses an uncapped single scan with per-trace server counts independent of endpoint", async () => {
-    await client().fetchQuery(dependencyQuery("o", 'tr"aces', row, windows));
+  it("joins only unique service servers before filtering by endpoint, with a bounded right side", async () => {
+    await client().fetchQuery(dependencyQuery("o", 'tr"aces', row, windows, true, "_o2_all_"));
     expect(search).toHaveBeenCalledTimes(2);
     for (const [{ org_identifier, page_type, query, signal }] of search.mock.calls) {
       expect(org_identifier).toBe("o");
@@ -78,21 +79,22 @@ describe("dependency queries", () => {
       expect(signal).toBeInstanceOf(AbortSignal);
       const { sql, start_time, end_time, size } = query.query;
       expect(size).toBe(101);
-      expect(sql.match(/FROM "tr""aces"/g)).toHaveLength(1);
-      expect(sql).not.toMatch(/\bJOIN\b/i);
-      expect(sql).toContain(`FROM "tr""aces" WHERE service_name = 'a''pp' AND`);
-      expect(sql).toContain("trim(trace_id) <> ''");
-      expect(sql).toContain("span_kind IN ('2', '3')");
+      const prior = start_time === windows.startUs;
+      const limit = 1024;
+      expect(sql).not.toMatch(/PARTITION BY|ORDER BY/i);
       expect(sql).toContain(
-        "count(CASE WHEN span_kind = '2' THEN 1 END) OVER (PARTITION BY trace_id) AS server_count",
+        `FROM "tr""aces" WHERE service_name = 'a''pp' AND span_kind = '3' AND trim(trace_id) <> '' AND duration IS NOT NULL`,
       );
       expect(sql).toContain(
-        "max(CASE WHEN span_kind = '2' AND coalesce(datadog_resource, operation_name) = 'GET /it''s' THEN duration END) OVER (PARTITION BY trace_id)",
+        `FROM "tr""aces" WHERE service_name = 'a''pp' AND span_kind = '2' AND trim(trace_id) <> '' GROUP BY trace_id HAVING count(*) = 1 AND max(CASE WHEN coalesce(datadog_resource, operation_name) = 'GET /it''s' THEN duration END) IS NOT NULL LIMIT ${limit}) s`,
       );
       expect(sql).toContain(
-        "WHERE c.span_kind = '3' AND c.server_count = 1 AND c.server_duration IS NOT NULL",
+        "RIGHT JOIN (SELECT trace_id, max(CASE WHEN coalesce(datadog_resource, operation_name) = 'GET /it''s' THEN duration END) AS server_duration, count(*) OVER () AS eligible_count",
       );
-      expect(sql.match(/LIMIT /g)).toHaveLength(1);
+      expect(sql).toContain("max(s.eligible_count) AS eligible_count");
+      expect(sql).toContain(
+        `ON s.trace_id = c.trace_id WHERE c.dep_name IS NOT NULL OR s.eligible_count > ${limit} GROUP BY`,
+      );
       expect(sql).toContain(
         "coalesce(nullif(trim(infer_service_name), ''), nullif(trim(infer_service_system), ''))",
       );
@@ -102,11 +104,109 @@ describe("dependency queries", () => {
       expect(sql).toContain("http_response_status_code");
       expect(sql).toContain("http_status_code");
       expect(sql).not.toMatch(/statement|query_norm|url|db_user|peer_service/i);
-      const prior = start_time === windows.startUs;
       expect([start_time, end_time]).toEqual(
         prior ? [windows.startUs, windows.previousEndUs] : [windows.splitUs, windows.endUs],
       );
-      expect(sql).toContain("c.server_duration >= " + (prior ? 600 : 500));
+      expect(sql).toContain("s.server_duration >= " + (prior ? 600 : 500));
+    }
+  });
+
+  it.each([
+    ["_o2_all_", "GET /base::_o2_custom"],
+    ["orders::_o2_custom", "_o2_all_"],
+  ])(
+    "keeps literal service %s and endpoint %s exact across both searches",
+    async (service, endpoint) => {
+      const selection = { ...row, service, endpoint };
+      const cache = client();
+      await cache.fetchQuery(dependencyQuery("o", "t", selection, windows, true, "_o2_all_"));
+      search.mockResolvedValueOnce({ data: { hits: [{ trace_id: id }] } });
+      await cache.fetchQuery(endpointTraceQuery("o", "t", selection, windows, "_o2_all_"));
+      expect(search).toHaveBeenCalledTimes(3);
+      for (const [{ query }] of search.mock.calls) {
+        const sql = query.query.sql;
+        expect(sql).toContain(`service_name = ('${service}')`);
+        expect(sql).toContain(`coalesce(datadog_resource, operation_name) = ('${endpoint}')`);
+        expect(sql).not.toContain(`= '${service}'`);
+        expect(sql).not.toContain(`= '${endpoint}'`);
+      }
+    },
+  );
+
+  it("protects names and span literals without full config and separates the recovered default", async () => {
+    const selection = { ...row, service: "orders", endpoint: "ALL" };
+    const cache = client();
+    const dependencies = dependencyQuery("o", "t", selection, windows);
+    const trace = endpointTraceQuery("o", "t", selection, windows);
+    expect(dependencies.queryKey).not.toEqual(
+      dependencyQuery("o", "t", selection, windows, true, "_o2_all_").queryKey,
+    );
+    expect(trace.queryKey).not.toEqual(
+      endpointTraceQuery("o", "t", selection, windows, "_o2_all_").queryKey,
+    );
+    await cache.fetchQuery(dependencies);
+    search.mockResolvedValueOnce({ data: { hits: [{ trace_id: id }] } });
+    await cache.fetchQuery(trace);
+    for (const [{ query }] of search.mock.calls) {
+      expect(query.query.sql).toContain("(service_name) = ('orders')");
+      expect(query.query.sql).toContain("coalesce(datadog_resource, operation_name) = ('ALL')");
+      expect(query.query.sql).toContain("(span_kind) = ('2')");
+      expect(query.query.sql).toContain(`(trace_id) <> ('${"0".repeat(32)}')`);
+      if (query.query.size !== 1) {
+        expect(query.query.sql).toContain("trim(trace_id) <> ('')");
+        expect(query.query.sql).toContain("(span_kind) = ('3')");
+        expect(query.query.sql).toContain("(span_status) = ('ERROR')");
+      }
+    }
+  });
+
+  it("protects an operation_name placeholder without datadog_resource in both searches", async () => {
+    schema.mockResolvedValue({ data: payload([...base, "infer_service_name"]) });
+    const cache = client();
+    const selection = { ...row, endpoint: "GET /base::_o2_custom" };
+    await cache.fetchQuery(dependencyQuery("o", "t", selection, windows, true, "operation_name"));
+    search.mockResolvedValueOnce({ data: { hits: [{ trace_id: id }] } });
+    await cache.fetchQuery(endpointTraceQuery("o", "t", selection, windows, "operation_name"));
+    for (const [{ query }] of search.mock.calls) {
+      expect(query.query.sql).toContain("(operation_name) = ('GET /base::_o2_custom')");
+      expect(query.query.sql).toContain("service_name = 'a''pp'");
+    }
+  });
+
+  it.each([
+    [undefined, "ON (s.trace_id) = (c.trace_id)"],
+    ["s", "ON (s.trace_id) = c.trace_id"],
+    ["c", "ON s.trace_id = (c.trace_id)"],
+  ])("keeps the trace join scoped with placeholder %s", async (placeholder, condition) => {
+    await client().fetchQuery(dependencyQuery("o", "t", row, windows, true, placeholder));
+    for (const [{ query }] of search.mock.calls) {
+      expect(query.query.sql).toContain(condition);
+      if (placeholder !== "c") {
+        expect(query.query.sql).toContain("OR (s.eligible_count) >");
+        expect(query.query.sql).toContain("(s.server_duration) >=");
+        expect(query.query.sql).toContain("(s.server_duration) <");
+      }
+    }
+  });
+
+  it("protects the configured dashboard placeholder and keys its scoped results", async () => {
+    const placeholder = "team'all";
+    const selection = { ...row, service: placeholder, endpoint: placeholder };
+    const cache = client();
+    const dependencies = dependencyQuery("o", "t", selection, windows, true, placeholder);
+    const trace = endpointTraceQuery("o", "t", selection, windows, placeholder);
+    expect(dependencies.queryKey).not.toEqual(
+      dependencyQuery("o", "t", selection, windows).queryKey,
+    );
+    expect(trace.queryKey).not.toEqual(endpointTraceQuery("o", "t", selection, windows).queryKey);
+    await cache.fetchQuery(dependencies);
+    search.mockResolvedValueOnce({ data: { hits: [{ trace_id: id }] } });
+    await cache.fetchQuery(trace);
+    for (const [{ query }] of search.mock.calls) {
+      expect(query.query.sql).toContain("service_name = ('team''all')");
+      expect(query.query.sql).toContain(
+        "coalesce(datadog_resource, operation_name) = ('team''all')",
+      );
     }
   });
 
@@ -123,10 +223,10 @@ describe("dependency queries", () => {
     await client().fetchQuery(dependencyQuery("o", "t", row, windows));
     const sql = search.mock.calls[0][0].query.query.sql;
     expect(sql).toContain(
-      "CASE WHEN regexp_like(trace_id, '^[a-fA-F0-9]{32}$') AND trace_id <> '00000000000000000000000000000000' THEN trace_id END AS sample_id",
+      "CASE WHEN regexp_like(trace_id, '^[a-fA-F0-9]{32}$') AND (trace_id) <> ('00000000000000000000000000000000') THEN trace_id END AS sample_id",
     );
     expect(sql).toContain(
-      "coalesce(min(c.sample_id) FILTER (WHERE c.server_duration >= 500), min(c.sample_id)) AS sample_trace",
+      "coalesce(min(c.sample_id) FILTER (WHERE (s.server_duration) >= 500), min(c.sample_id)) AS sample_trace",
     );
   });
 });
@@ -192,8 +292,8 @@ describe("dependency metrics", () => {
     expect(search).toHaveBeenCalledTimes(1);
     const query = search.mock.calls[0][0].query.query;
     expect(query).toMatchObject({ start_time: windows.startUs, end_time: windows.previousEndUs });
-    expect(query.sql).toContain("c.server_duration >= 0");
-    expect(query.sql).toContain("AND operation_name = 'GET /it''s' THEN duration");
+    expect(query.sql).toContain("(s.server_duration) >= 0");
+    expect(query.sql).toContain("CASE WHEN (operation_name) = ('GET /it''s') THEN duration");
     expect(query.sql).not.toMatch(/datadog_resource|http_status|infer_service_system/);
     expect(result.rows[0].current).toBeNull();
   });
@@ -240,29 +340,46 @@ describe("dependency metrics", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("allows late arrivals on a live endpoint while bounding each period separately", async () => {
+    const live = { ...row, current: { ...row.current, requests: 915 } };
+    search.mockResolvedValueOnce({ data: { hits: [{ ...hit, eligible_count: 921 }] } });
+    const result = await client().fetchQuery(dependencyQuery("o", "t", live, windows));
+    expect(result.rows).toHaveLength(1);
+    expect(search.mock.calls[0][0].query.query.sql).toContain("LIMIT 1830) s");
+    expect(search.mock.calls[1][0].query.query.sql).toContain("LIMIT 1024) s");
+  });
+
+  it("checks the pre-limit server count even when the join found no clients", async () => {
+    const cache = client();
+    const options = dependencyQuery("o", "t", row, windows);
+    search
+      .mockResolvedValueOnce({ data: { hits: [{ ...hit, eligible_count: 1024 }] } })
+      .mockResolvedValueOnce({
+        data: { hits: [{ dep_name: "", dep_system: null, eligible_count: 1025 }] },
+      });
+    await expect(cache.fetchQuery(options)).rejects.toThrow("Endpoint request count changed");
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(cache.getQueryData(options.queryKey)).toBeUndefined();
+  });
+
   it.each(["transport", "partial"])(
-    "aborts a pending sibling when one period fails due to %s",
+    "stops before the second period on %s failure and allows a fresh retry",
     async (failure) => {
       const cache = client();
       const options = dependencyQuery("o", "t", row, windows);
       if (failure === "transport") search.mockRejectedValueOnce(new Error("503"));
       else search.mockResolvedValueOnce({ data: { is_partial: true, hits: [hit] } });
-      search.mockImplementationOnce(
-        ({ signal }) =>
-          new Promise((_, reject) => {
-            signal?.addEventListener("abort", () => reject(new Error("cancelled")));
-          }),
-      );
       await expect(cache.fetchQuery(options)).rejects.toThrow();
-      expect(search.mock.calls[1][0].signal?.aborted).toBe(true);
+      expect(search).toHaveBeenCalledTimes(1);
       expect((await cache.fetchQuery(options)).rows).toHaveLength(1);
       expect(search.mock.calls[2][0].signal?.aborted).toBe(false);
     },
   );
 
-  it("propagates collapse cancellation to both pending searches", async () => {
+  it.each([1, 2])("cancels the active period %i without starting another", async (period) => {
     const cache = client();
     const options = dependencyQuery("o", "t", row, windows);
+    if (period === 2) search.mockResolvedValueOnce({ data: { hits: [hit] } });
     search.mockImplementation(
       ({ signal }) =>
         new Promise((_, reject) => {
@@ -270,10 +387,12 @@ describe("dependency metrics", () => {
         }),
     );
     const pending = cache.fetchQuery(options);
-    await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(search).toHaveBeenCalled());
+    expect(search).toHaveBeenCalledTimes(period);
     await cache.cancelQueries({ queryKey: options.queryKey });
     await expect(pending).rejects.toThrow();
-    expect(search.mock.calls.every(([request]) => request.signal?.aborted)).toBe(true);
+    expect(search.mock.calls[period - 1][0].signal?.aborted).toBe(true);
+    expect(search).toHaveBeenCalledTimes(period);
   });
 
   it("keys the exact selection and reuses schema and a fresh expansion", async () => {
@@ -303,6 +422,8 @@ describe("dependency metrics", () => {
     { hits: null },
     { hits: [hit, hit] },
     { hits: [{ ...hit, errors: 6 }] },
+    { hits: [{ ...hit, eligible_count: undefined }] },
+    { hits: [{ ...hit, eligible_count: 1025 }] },
     { hits: [{ ...hit, p95: null }] },
     { hits: [{ ...hit, slow_traces: 8 }] },
     { hits: [{ ...hit, dep_name: "https://site.test/user?token=mytoken" }] },
@@ -318,7 +439,7 @@ describe("dependency metrics", () => {
       search.mockResolvedValueOnce({ data: { hits: [hit], ...invalid } });
       await expect(cache.fetchQuery(options)).rejects.toThrow();
       expect(cache.getQueryData(options.queryKey)).toBeUndefined();
-      expect(search).toHaveBeenCalledTimes(2);
+      expect(search).toHaveBeenCalledTimes(1);
       expect((await cache.fetchQuery(options)).rows).toHaveLength(1);
     },
   );
@@ -351,4 +472,77 @@ describe("dependency metrics", () => {
       });
     },
   );
+});
+
+describe("endpoint trace on demand", () => {
+  it("only requests one safe ID for the slowest current endpoint SERVER on explicit fetch", async () => {
+    const options = endpointTraceQuery("o", 'tr"aces', row, windows, "_o2_all_");
+    expect(options.enabled).toBe(false);
+    expect(schema).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+    search.mockResolvedValueOnce({ data: { hits: [{ trace_id: id }] } });
+    expect(await client().fetchQuery(options)).toEqual({
+      id,
+      startUs: windows.splitUs,
+      endUs: windows.endUs,
+    });
+    expect(search).toHaveBeenCalledTimes(1);
+    const [{ org_identifier, page_type, query, signal }] = search.mock.calls[0];
+    expect([org_identifier, page_type]).toEqual(["o", "traces"]);
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(query.query).toMatchObject({
+      start_time: windows.splitUs,
+      end_time: windows.endUs,
+      size: 1,
+      from: 0,
+    });
+    expect(query.query.sql).toBe(
+      `SELECT trace_id FROM (SELECT trace_id FROM "tr""aces" WHERE service_name = 'a''pp' AND span_kind = '2' AND coalesce(datadog_resource, operation_name) = 'GET /it''s' AND duration IS NOT NULL AND regexp_like(trace_id, '^[a-fA-F0-9]{32}$') AND trace_id <> '00000000000000000000000000000000' ORDER BY duration DESC LIMIT 1) slowest`,
+    );
+  });
+  it("looks at the exact previous range for a previous-only endpoint and works without datadog_resource", async () => {
+    schema.mockResolvedValueOnce({ data: payload(base) });
+    search.mockResolvedValueOnce({ data: { hits: [{ trace_id: id }] } });
+    const options = endpointTraceQuery("o", "t", { ...row, current: missing }, windows);
+    expect(options.queryKey).not.toEqual(endpointTraceQuery("o", "t", row, windows).queryKey);
+    expect(await client().fetchQuery(options)).toEqual({
+      id,
+      startUs: windows.startUs,
+      endUs: windows.previousEndUs,
+    });
+    const query = search.mock.calls[0][0].query.query;
+    expect(query).toMatchObject({ start_time: windows.startUs, end_time: windows.previousEndUs });
+    expect(query.sql).toContain("AND (operation_name) = ('GET /it''s')");
+  });
+  it("returns null for an empty result without a second search", async () => {
+    search.mockResolvedValueOnce({ data: { hits: [] } });
+    expect(await client().fetchQuery(endpointTraceQuery("o", "t", row, windows))).toBeNull();
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { hits: [{ trace_id: "0".repeat(32) }] },
+    { hits: [{ trace_id: "invalid" }] },
+    { hits: [], is_partial: true },
+    { hits: [{ trace_id: id }], new_start_time: 1 },
+    { hits: null },
+  ])("rejects malformed or incomplete trace results without retries %j", async (data) => {
+    search.mockResolvedValueOnce({ data });
+    await expect(client().fetchQuery(endpointTraceQuery("o", "t", row, windows))).rejects.toThrow();
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+  it("cancels an active trace lookup", async () => {
+    const cache = client();
+    const options = endpointTraceQuery("o", "t", row, windows);
+    search.mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((_, reject) =>
+          signal?.addEventListener("abort", () => reject(new Error("cancelled"))),
+        ),
+    );
+    const pending = cache.fetchQuery(options);
+    await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+    await cache.cancelQueries({ queryKey: options.queryKey });
+    await expect(pending).rejects.toThrow();
+    expect(search.mock.calls[0][0].signal?.aborted).toBe(true);
+  });
 });

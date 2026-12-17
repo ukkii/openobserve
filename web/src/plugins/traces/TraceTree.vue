@@ -15,7 +15,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 -->
 
 <template>
-  <div v-bind="$attrs" :style="isSidebarOpen && { width: leftWidth + 'px' }">
+  <div v-bind="$attrs" :style="isSidebarOpen && { width: '100%' }">
     <!-- Virtualizer outer: sets the full scrollable height -->
     <div :style="{ position: 'relative', height: totalSize + 'px', width: '100%' }">
       <div
@@ -92,7 +92,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             (spans as any[])[virtualRow.index].spanId === selectedSpanId ? 'true' : undefined
           "
         >
-          <div :style="{ width: leftWidth + 'px' }" class="ps-1.5">
+          <div :style="{ width: isSidebarOpen ? '100%' : leftWidth + 'px' }" class="ps-1.5">
             <div
               :style="{
                 height: '100%',

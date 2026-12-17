@@ -43,8 +43,12 @@ export interface ProblemEndpointRow {
 }
 
 /** A span counts as failed when its status is ERROR or it answered HTTP 5xx; only fields the stream has are referenced. */
-export function failedSpanCondition(fields: ReadonlySet<string>): string {
-  const parts = ["span_status = 'ERROR'"];
+export function failedSpanCondition(
+  fields: ReadonlySet<string>,
+  literal: (value: string) => string = sqlLiteral,
+  fieldName: (name: string) => string = (name) => name,
+): string {
+  const parts = [`${fieldName("span_status")} = ${literal("ERROR")}`];
   for (const field of HTTP_STATUS_FIELDS) {
     if (fields.has(field)) parts.push(`try_cast(${field} AS INT) >= 500`);
   }

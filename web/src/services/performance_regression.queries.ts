@@ -15,7 +15,7 @@
 
 import { queryOptions, type QueryOptions, type QueryFunctionContext } from "@tanstack/vue-query";
 import { z } from "zod";
-import { MEDIUM_STALE_TIME } from "@/composables/query/cachePolicy";
+import { LIVE_STALE_TIME, MEDIUM_STALE_TIME } from "@/composables/query/cachePolicy";
 import { orgKey } from "@/composables/query/keys";
 import {
   ENDPOINTS_LIMIT,
@@ -27,7 +27,7 @@ import {
   resolveCalendarPeriod,
   safeTimezone,
 } from "@/utils/dashboard/calendarPeriods";
-import { sqlIn, sqlLiteral } from "@/utils/query/sqlFilterBuilder";
+import { sqlLiteral } from "@/utils/query/sqlFilterBuilder";
 import { resolveBrowserTimezone } from "@/utils/timezone";
 import searchService from "./search";
 import { isIncompleteSearch } from "./search.queries";
@@ -69,6 +69,7 @@ interface PeriodGroup {
 }
 
 interface RegressionResult {
+  acquiredAt?: number;
   rows: RegressionRow[];
   unsupported: boolean;
   truncated: boolean;
@@ -169,7 +170,25 @@ const aggregate = z
   })
   .refine((hit) => hit.errors <= hit.requests);
 
-function regressionSql(stream: string, services: string[], fields: ReadonlySet<string>) {
+export function traceSqlOperands(placeholder?: string) {
+  // The dashboard rewriter checks literal values and the first identifier of qualified fields.
+  const field = (name: string) =>
+    placeholder == null || name.split(".", 1)[0] === placeholder ? `(${name})` : name;
+  const literal = (value: string) => {
+    const quoted = sqlLiteral(value);
+    return placeholder == null || value === placeholder || value.endsWith("::_o2_custom")
+      ? `(${quoted})`
+      : quoted;
+  };
+  return { field, literal };
+}
+
+function regressionSql(
+  stream: string,
+  services: string[],
+  fields: ReadonlySet<string>,
+  placeholder?: string,
+) {
   if (
     !["span_kind", "service_name", "operation_name", "span_status", "duration"].every((key) =>
       fields.has(key),
@@ -179,18 +198,19 @@ function regressionSql(stream: string, services: string[], fields: ReadonlySet<s
   const endpoint = fields.has("datadog_resource")
     ? "coalesce(datadog_resource, operation_name)"
     : "operation_name";
-  const serviceFilter =
-    services.length === 1
-      ? `service_name = ${sqlLiteral(services[0])}`
-      : sqlIn("service_name", services);
+  const { field, literal } = traceSqlOperands(placeholder);
+  const literals = services.map(literal);
+  const serviceFilter = literals.length === 1 ? `= ${literals[0]}` : `IN (${literals.join(",")})`;
   return (
     `SELECT service_name AS service, ${endpoint} AS endpoint, count(*) AS requests, ` +
-    `count(*) FILTER (WHERE ${failedSpanCondition(fields)}) AS errors, ` +
+    `count(*) FILTER (WHERE ${failedSpanCondition(fields, literal, field)}) AS errors, ` +
     `approx_percentile_cont(duration, 0.95) AS p95 ` +
-    `FROM "${stream.replace(/"/g, '""')}" WHERE ${serviceFilter} ` +
-    `AND span_kind = '${SERVER_SPAN_KIND}' GROUP BY service_name, ${endpoint} LIMIT ${ENDPOINTS_LIMIT + 1}`
+    `FROM "${stream.replace(/"/g, '""')}" WHERE ${field("service_name")} ${serviceFilter} ` +
+    `AND ${field("span_kind")} = ${literal(SERVER_SPAN_KIND)} GROUP BY service_name, ${endpoint} LIMIT ${ENDPOINTS_LIMIT + 1}`
   );
 }
+
+class EndpointLimitExceeded extends Error {}
 
 async function periodMetrics(
   org: string,
@@ -213,7 +233,8 @@ async function periodMetrics(
   if (!Array.isArray(data?.hits) || isIncompleteSearch(data, startUs, endUs)) {
     throw new Error("Incomplete performance regression data");
   }
-  if (data.hits.length > ENDPOINTS_LIMIT || data.total > data.hits.length) return null;
+  if (data.hits.length > ENDPOINTS_LIMIT || data.total > data.hits.length)
+    throw new EndpointLimitExceeded();
   const seconds = (endUs - startUs) / 1_000_000;
   for (const { service, endpoint, requests, errors, p95 } of aggregate.array().parse(data.hits)) {
     if (!selected.has(service)) throw new Error("Unexpected service in endpoint aggregate");
@@ -264,6 +285,44 @@ function comparePeriods(
 export const regressionSchemaKey = (org: string, stream: string) =>
   streamKeys.schema(org, "traces", stream);
 
+export const regressionEndpointsKey = (org: string, stream: string) =>
+  orgKey(org, "performanceRegression", "endpoints", stream);
+
+function reusableRows(
+  client: QueryFunctionContext["client"],
+  snapshot: readonly unknown[],
+  services: string[],
+  windows: RegressionWindows,
+) {
+  const completed = client.getQueriesData<RegressionResult>({
+    queryKey: snapshot,
+    fetchStatus: "idle",
+    predicate: (query) => query.state.status === "success" && !query.isStaleByTime(LIVE_STALE_TIME),
+  });
+  let current: { rows: RegressionRow[]; acquiredAt: number; both: boolean } | undefined;
+  for (const [key, result] of completed) {
+    if (result?.acquiredAt == null || result.truncated || result.unsupported) continue;
+    if (Date.now() >= result.acquiredAt + LIVE_STALE_TIME) continue;
+    const [startUs, previousEndUs, names] = key.slice(snapshot.length);
+    if (!Array.isArray(names)) continue;
+    const covered = new Set(names);
+    if (!services.every((service) => covered.has(service))) continue;
+    const both = startUs === windows.startUs && previousEndUs === windows.previousEndUs;
+    current = { rows: result.rows, acquiredAt: result.acquiredAt, both };
+    if (both) break;
+  }
+  return current;
+}
+
+function currentPeriod(rows: RegressionRow[]) {
+  const groups = new Map<string, PeriodGroup>();
+  for (const { service, endpoint, current } of rows) {
+    if (!current.requests) continue;
+    groups.set(JSON.stringify([service, endpoint]), { service, endpoint, metrics: current });
+  }
+  return groups;
+}
+
 export async function regressionFields(
   client: QueryFunctionContext["client"],
   org: string,
@@ -291,28 +350,57 @@ export const regressionQuery = (
   stream: string,
   selection: readonly string[],
   windows: RegressionWindows | null,
+  placeholder?: string,
 ) => {
   const selected = new Set(selection.filter((name) => name.trim()));
   const services = [...selected].sort();
   const enabled = !!org && !!stream && services.length > 0 && !!windows;
+  const snapshot = [
+    ...regressionEndpointsKey(org, stream),
+    placeholder,
+    windows?.timezone,
+    windows?.splitUs,
+    windows?.endUs,
+  ];
   return queryOptions({
-    queryKey: orgKey(org, "performanceRegression", "endpoints", stream, services, windows),
+    queryKey: [...snapshot, windows?.startUs, windows?.previousEndUs, services],
     enabled,
     retry: false,
-    staleTime: MEDIUM_STALE_TIME,
     queryFn: async ({ client, signal }): Promise<RegressionResult> => {
       if (!enabled || !windows) return { rows: [], unsupported: false, truncated: false };
       const fields = await regressionFields(client, org, stream);
       signal.throwIfAborted();
-      const sql = regressionSql(stream, services, fields);
+      const sql = regressionSql(stream, services, fields, placeholder);
       if (!sql) return { rows: [], unsupported: true, truncated: false };
       const { startUs, previousEndUs, splitUs, endUs } = windows;
-      const [current, previous] = await Promise.all([
-        periodMetrics(org, sql, selected, splitUs, endUs, signal),
-        periodMetrics(org, sql, selected, startUs, previousEndUs, signal),
-      ]);
-      if (!current || !previous) return { rows: [], unsupported: false, truncated: true };
-      return { rows: comparePeriods(current, previous), unsupported: false, truncated: false };
+      const cached = reusableRows(client, snapshot, services, windows);
+      const rows = cached?.rows.filter(({ service }) => selected.has(service));
+      if (cached?.both && rows)
+        return { rows, acquiredAt: cached.acquiredAt, unsupported: false, truncated: false };
+      const sibling = new AbortController();
+      const scope = AbortSignal.any([signal, sibling.signal]);
+      try {
+        const [current, previous] = await Promise.all([
+          rows ? currentPeriod(rows) : periodMetrics(org, sql, selected, splitUs, endUs, scope),
+          periodMetrics(org, sql, selected, startUs, previousEndUs, scope),
+        ]);
+        return {
+          rows: comparePeriods(current, previous),
+          acquiredAt: cached?.acquiredAt ?? Date.now(),
+          unsupported: false,
+          truncated: false,
+        };
+      } catch (error) {
+        sibling.abort();
+        if (error instanceof EndpointLimitExceeded)
+          return { rows: [], unsupported: false, truncated: true };
+        throw error;
+      }
+    },
+    staleTime: ({ state: { data, dataUpdatedAt } }) => {
+      // TanStack dates a derived selection from its insertion, even when it did not read new metrics.
+      const acquiredAt = Math.min(data?.acquiredAt ?? dataUpdatedAt, dataUpdatedAt);
+      return Math.max(0, acquiredAt + LIVE_STALE_TIME - dataUpdatedAt);
     },
   });
 };

@@ -1147,21 +1147,26 @@ describe("TraceTree", () => {
       expect(spanBlocks.length).toBeGreaterThan(0);
     });
 
-    it("should apply leftWidth as inline width style when isSidebarOpen is true", async () => {
-      await wrapper.setProps({ isSidebarOpen: true, leftWidth: 400 });
-      await flushPromises();
-
-      // The root div should have width:400px when sidebar is open
-      const root = wrapper.element as HTMLElement;
-      expect(root.style.width).toBe("400px");
+    it("fits the open tree and status column to the scrollport as the splitter moves", async () => {
+      for (const leftWidth of [400, 520]) {
+        await wrapper.setProps({ isSidebarOpen: true, leftWidth });
+        const root = wrapper.element as HTMLElement;
+        expect(root.style.width).toBe("100%");
+        const row = wrapper.get(".span-row").element as HTMLElement;
+        expect((row.children[0] as HTMLElement).style.width).toBe("100%");
+      }
     });
 
-    it("should not apply inline width style when isSidebarOpen is false", async () => {
-      await wrapper.setProps({ isSidebarOpen: false, leftWidth: 400 });
-      await flushPromises();
-
+    it("restores splitter and timeline widths on close and resize", async () => {
+      await wrapper.setProps({ isSidebarOpen: true, leftWidth: 400 });
       const root = wrapper.element as HTMLElement;
-      expect(root.style.width).toBe("");
+      for (const leftWidth of [400, 520]) {
+        await wrapper.setProps({ isSidebarOpen: false, leftWidth });
+        const row = wrapper.get(".span-row").element as HTMLElement;
+        expect(root.style.width).toBe("");
+        expect((row.children[0] as HTMLElement).style.width).toBe(`${leftWidth}px`);
+        expect((row.children[1] as HTMLElement).style.width).toBe(`calc(100% - ${leftWidth}px)`);
+      }
     });
   });
 

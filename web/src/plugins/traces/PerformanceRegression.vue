@@ -226,6 +226,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             :stream="stream"
             :row="row"
             :windows="range"
+            :dashboard-placeholder="dashboardPlaceholder"
           />
         </template>
         <template #cell-endpoint="{ row }">
@@ -259,6 +260,7 @@ import { computed, onActivated, onDeactivated, ref, shallowRef, watch } from "vu
 import { useStore } from "vuex";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { useOrgId } from "@/composables/query/useOrgId";
+import { LIVE_STALE_TIME } from "@/composables/query/cachePolicy";
 import useTraces from "@/composables/useTraces";
 import OButton from "@/lib/core/Button/OButton.vue";
 import OEmptyState from "@/lib/core/EmptyState/OEmptyState.vue";
@@ -274,6 +276,7 @@ import { raw, useI18nTyped, type I18nText } from "@/types/i18n";
 import { formatTimeWithSuffix } from "@/utils/formatters";
 import {
   REGRESSION_SERVICE_LIMIT,
+  regressionEndpointsKey,
   regressionQuery,
   regressionSchemaKey,
   regressionServicesQuery,
@@ -301,6 +304,7 @@ const stream = computed(() => {
     : "";
 });
 const timezone = computed(() => store.state.timezone || "local");
+const dashboardPlaceholder = computed(() => store.state.zoConfig?.dashboard_placeholder);
 const active = ref(true);
 const selectedServices = ref<string[]>([]);
 const queriedServices = ref<string[]>([]);
@@ -308,6 +312,7 @@ const batching = computed(() => selectedServices.value.length > 0 && !queriedSer
 const serviceFilter = ref("");
 const days = ref<RegressionDays>("weekday");
 const now = ref(Date.now());
+let comparedAt: number | undefined;
 const range = computed(() => regressionWindows(days.value, timezone.value, now.value));
 const discoveryRange = shallowRef(range.value);
 const periods = computed(() => [
@@ -321,11 +326,13 @@ watch(
   () => {
     selectedServices.value = [];
     serviceFilter.value = "";
+    comparedAt = undefined;
     syncClock();
   },
   { flush: "sync" },
 );
-watch([days, timezone], () => syncClock(), { flush: "sync" });
+watch(days, () => syncClock(editStamp(Date.now())), { flush: "sync" });
+watch(timezone, () => syncClock(), { flush: "sync" });
 watch(
   [selectedServices, active],
   ([names, enabled], [previous], onCleanup) => {
@@ -340,8 +347,17 @@ function syncClock(stamp = Date.now()) {
   now.value = stamp;
   discoveryRange.value = range.value;
 }
+function isFreshSnapshot(stamp: number) {
+  const age = stamp - now.value;
+  if (age < 0 || age >= LIVE_STALE_TIME) return false;
+  const next = regressionWindows(days.value, timezone.value, stamp);
+  return next?.splitUs === range.value?.splitUs;
+}
+function editStamp(stamp: number) {
+  return comparedAt === now.value && isFreshSnapshot(stamp) ? now.value : stamp;
+}
 function applySelection(stamp: number) {
-  now.value = stamp;
+  now.value = editStamp(stamp);
   if (range.value?.splitUs !== discoveryRange.value?.splitUs) discoveryRange.value = range.value;
   queriedServices.value = selectedServices.value;
 }
@@ -350,9 +366,8 @@ onDeactivated(() => {
 });
 onActivated(() => {
   const stamp = Date.now();
-  const next = regressionWindows(days.value, timezone.value, stamp);
+  if (!isFreshSnapshot(stamp)) syncClock(stamp);
   if (batching.value) applySelection(stamp);
-  else if (next?.splitUs !== range.value?.splitUs) syncClock(stamp);
   active.value = true;
 });
 const dates = computed(() => {
@@ -407,10 +422,14 @@ const comparison = useQuery(
       stream.value,
       queriedServices.value,
       active.value ? range.value : null,
+      dashboardPlaceholder.value,
     ),
   ),
 );
 const result = comparison.data;
+watch(result, (data) => {
+  if (data && !data.truncated && !data.unsupported) comparedAt = now.value;
+});
 const expandedIds = ref<string[]>([]);
 const expandedIndex = computed(() =>
   expandedIds.value.length
@@ -434,8 +453,11 @@ const missingWeekday = computed(() => {
   );
 });
 const lastRunAt = computed(() => {
-  const query = selectedServices.value.length ? comparison : services;
-  return query.isSuccess.value ? query.dataUpdatedAt.value : null;
+  if (!selectedServices.value.length)
+    return services.isSuccess.value ? services.dataUpdatedAt.value : null;
+  return comparison.isSuccess.value
+    ? (result.value?.acquiredAt ?? comparison.dataUpdatedAt.value)
+    : null;
 });
 
 function setServices(value: SelectModelValue) {
@@ -464,6 +486,10 @@ function refresh() {
   refreshOptions.value = discovered.value;
   void client.invalidateQueries({
     queryKey: regressionSchemaKey(org.value, stream.value),
+    refetchType: "none",
+  });
+  void client.invalidateQueries({
+    queryKey: regressionEndpointsKey(org.value, stream.value),
     refetchType: "none",
   });
   if (stamp * 1000 === discoveryRange.value?.endUs) void services.refetch();

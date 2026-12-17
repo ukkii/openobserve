@@ -15,9 +15,11 @@
 
 import { QueryClient } from "@tanstack/vue-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LIVE_STALE_TIME } from "@/composables/query/cachePolicy";
 import searchService from "./search";
 import stream from "./stream";
 import {
+  regressionEndpointsKey,
   regressionQuery,
   regressionSchemaKey,
   regressionServicesQuery,
@@ -340,9 +342,13 @@ describe("performance regression reads", () => {
 
   it("scopes both reads to one immutable sorted set of distinct service names", async () => {
     const selection = ["two's", "one", "one", "   "];
-    const query = regressionQuery("o", "t", selection, windows);
-    expect(query.queryKey).toEqual(regressionQuery("o", "t", ["one", "two's"], windows).queryKey);
-    expect(query.queryKey).not.toEqual(regressionQuery("o", "t", ["one,two's"], windows).queryKey);
+    const query = regressionQuery("o", "t", selection, windows, "_o2_all_");
+    expect(query.queryKey).toEqual(
+      regressionQuery("o", "t", ["one", "two's"], windows, "_o2_all_").queryKey,
+    );
+    expect(query.queryKey).not.toEqual(
+      regressionQuery("o", "t", ["one,two's"], windows, "_o2_all_").queryKey,
+    );
     expect(selection).toEqual(["two's", "one", "one", "   "]);
     selection.push("late");
     search.mockResolvedValue({ data: { hits: [] } });
@@ -355,6 +361,52 @@ describe("performance regression reads", () => {
       );
       expect(query.query.sql).toContain("GROUP BY service_name, operation_name LIMIT 501");
     }
+  });
+
+  it("keeps dashboard placeholders and custom suffixes literal in service filters", async () => {
+    search.mockResolvedValue({ data: { hits: [] } });
+    const cache = client();
+    await cache.fetchQuery(regressionQuery("o", "t", ["_o2_all_"], windows, "_o2_all_"));
+    await cache.fetchQuery(
+      regressionQuery("o", "t", ["_o2_all_", "x'::_o2_custom"], windows, "_o2_all_"),
+    );
+    expect(search.mock.calls[0][0].query.query.sql).toContain("service_name = ('_o2_all_')");
+    expect(search.mock.calls[2][0].query.query.sql).toContain(
+      "service_name IN (('_o2_all_'),('x''::_o2_custom'))",
+    );
+    await cache.fetchQuery(regressionQuery("o", "t", ["any"], windows, "any"));
+    expect(search.mock.calls[4][0].query.query.sql).toContain("service_name = ('any')");
+  });
+
+  it("isolates unavailable configuration from the explicit default and protects every string comparison", async () => {
+    search.mockResolvedValue({ data: { hits: [] } });
+    const cache = client();
+    const unknown = regressionQuery("o", "t", ["ALL"], windows, undefined);
+    await cache.fetchQuery(unknown);
+    const sql = search.mock.calls[0][0].query.query.sql;
+    expect(sql).toContain("(service_name) = ('ALL')");
+    expect(sql).toContain("(span_kind) = ('2')");
+    expect(sql).toContain("(span_status) = ('ERROR')");
+    const known = regressionQuery("o", "t", ["ALL"], windows, "_o2_all_");
+    expect(known.queryKey).not.toEqual(unknown.queryKey);
+    await cache.fetchQuery(known);
+    expect(search.mock.calls[2][0].query.query.sql).toContain("service_name = 'ALL'");
+    await cache.fetchQuery(regressionQuery("o", "t", ["ALL", "it's"], windows));
+    expect(search.mock.calls[4][0].query.query.sql).toContain(
+      "(service_name) IN (('ALL'),('it''s'))",
+    );
+  });
+
+  it.each([
+    ["2", "span_kind = ('2')"],
+    ["ERROR", "span_status = ('ERROR')"],
+    ["service_name", "(service_name) = 'svc'"],
+    ["span_status", "(span_status) = 'ERROR'"],
+    ["span_kind", "(span_kind) = '2'"],
+  ])("protects a configured placeholder matching %s", async (placeholder, expected) => {
+    search.mockResolvedValue({ data: { hits: [] } });
+    await client().fetchQuery(regressionQuery("o", "t", ["svc"], windows, placeholder));
+    expect(search.mock.calls[0][0].query.query.sql).toContain(expected);
   });
 
   it("ranks service and endpoint pairs independently across both windows", async () => {
@@ -394,7 +446,7 @@ describe("performance regression reads", () => {
       },
     });
     search.mockResolvedValue({ data: { hits: [] } });
-    await client().fetchQuery(regressionQuery("o", 'tr"aces', ["it's"], windows));
+    await client().fetchQuery(regressionQuery("o", 'tr"aces', ["it's"], windows, "_o2_all_"));
     expect(search).toHaveBeenCalledTimes(2);
     for (const [start, end] of [
       [windows.startUs, windows.splitUs],
@@ -505,6 +557,160 @@ describe("performance regression reads", () => {
       .mockRejectedValueOnce(new Error("prior window failed"));
     await expect(cache.fetchQuery(options)).rejects.toThrow("prior window failed");
     expect(cache.getQueryData(options.queryKey)).toBeUndefined();
+  });
+
+  it("reuses complete pairs for a subset, including missing services, and returning selections", async () => {
+    const cache = client();
+    const all = regressionQuery("o", "t", ["s", "other", "empty"], weekday);
+    search.mockImplementation(async ({ query }) => ({
+      data: {
+        hits: [
+          { ...hit, p95: query.query.start_time === weekday.startUs ? 250 : 500 },
+          { ...hit, service: "other" },
+        ],
+      },
+    }));
+    const initial = await cache.fetchQuery(all);
+    const subset = await cache.fetchQuery(regressionQuery("o", "t", ["s", "empty"], weekday));
+    expect(subset.rows).toEqual(initial.rows.filter(({ service }) => service === "s"));
+    expect(subset.rows[0].p95Change).toBe(100);
+    expect((await cache.fetchQuery(regressionQuery("o", "t", ["empty"], weekday))).rows).toEqual(
+      [],
+    );
+    expect(await cache.fetchQuery(all)).toEqual(initial);
+    expect(search).toHaveBeenCalledTimes(2);
+  });
+
+  it("only scans yesterday when switching from weekday with the same current window", async () => {
+    const cache = client();
+    const day = regressionWindows(1, weekday.timezone, weekday.endUs / 1000)!;
+    search.mockImplementation(async ({ query }) => ({
+      data: {
+        hits:
+          query.query.start_time === weekday.startUs
+            ? [{ ...hit, endpoint: "last week" }]
+            : [{ ...hit, p95: query.query.start_time === day.startUs ? 100 : 500 }],
+      },
+    }));
+    await cache.fetchQuery(regressionQuery("o", "t", ["s", "y"], weekday));
+    const result = await cache.fetchQuery(regressionQuery("o", "t", ["s"], day));
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(search.mock.calls[2][0].query.query.start_time).toBe(day.startUs);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].p95Change).toBe(400);
+    expect(result.rows[0].current.rps).toBeCloseTo(23 / (12 * 3600));
+    expect(result.rows[0].previous.rps).toBeCloseTo(23 / (24 * 3600));
+  });
+
+  it("keeps cached periods scoped to exact snapshots, organization, stream and selection coverage", async () => {
+    const cache = client();
+    search.mockResolvedValue({ data: { hits: [] } });
+    await cache.fetchQuery(regressionQuery("o", "t", ["s", "y"], weekday));
+    for (const options of [
+      regressionQuery("other", "t", ["s"], weekday),
+      regressionQuery("o", "other", ["s"], weekday),
+      regressionQuery("o", "t", ["s", "unknown"], weekday),
+      regressionQuery("o", "t", ["s"], { ...weekday, timezone: "UTC" }),
+      regressionQuery("o", "t", ["s"], { ...weekday, endUs: weekday.endUs + 1000 }),
+      regressionQuery("o", "t", ["s"], { ...weekday, splitUs: weekday.splitUs + 1000 }),
+    ])
+      await cache.fetchQuery(options);
+    expect(search).toHaveBeenCalledTimes(14);
+  });
+
+  it("does not reuse invalidated, stale or truncated comparisons", async () => {
+    const cache = client();
+    const all = regressionQuery("o", "t", ["s", "y"], weekday);
+    const subset = regressionQuery("o", "t", ["s"], weekday);
+    search.mockResolvedValue({ data: { hits: [hit] } });
+    await cache.fetchQuery(all);
+    await cache.invalidateQueries({
+      queryKey: regressionEndpointsKey("o", "t"),
+      refetchType: "none",
+    });
+    await cache.fetchQuery(subset);
+    expect(search).toHaveBeenCalledTimes(4);
+    const stale = await cache.fetchQuery(all);
+    cache.setQueryData(all.queryKey, stale, { updatedAt: Date.now() - LIVE_STALE_TIME - 1 });
+    cache.removeQueries({ queryKey: subset.queryKey, exact: true });
+    await cache.fetchQuery(subset);
+    expect(search).toHaveBeenCalledTimes(8);
+    cache.clear();
+    search.mockResolvedValueOnce({ data: { hits: [hit], total: 2 } });
+    expect((await cache.fetchQuery(all)).truncated).toBe(true);
+    expect((await cache.fetchQuery(subset)).rows).toHaveLength(1);
+    expect(search).toHaveBeenCalledTimes(12);
+  });
+
+  it.each([
+    { days: "weekday", revisit: ["s", "y"] },
+    { days: "weekday", revisit: ["s"] },
+    { days: 1, revisit: ["s", "y"] },
+    { days: 1, revisit: ["s"] },
+  ] as const)(
+    "expires derived comparisons at the original read time ($days, $revisit)",
+    async ({ days, revisit }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(clock);
+        const cache = client();
+        search.mockResolvedValue({ data: { hits: [hit] } });
+        await cache.fetchQuery(regressionQuery("o", "t", ["s", "y", "z"], weekday));
+        vi.setSystemTime(clock + LIVE_STALE_TIME - 5000);
+        const target = regressionWindows(days, weekday.timezone, weekday.endUs / 1000);
+        const derived = regressionQuery("o", "t", ["s", "y"], target);
+        expect((await cache.fetchQuery(derived)).acquiredAt).toBe(clock);
+        const scans = days === 1 ? 3 : 2;
+        expect(search).toHaveBeenCalledTimes(scans);
+        vi.setSystemTime(clock + LIVE_STALE_TIME - 1);
+        await cache.fetchQuery(derived);
+        expect(search).toHaveBeenCalledTimes(scans);
+        vi.setSystemTime(clock + LIVE_STALE_TIME + 5000);
+        search.mockResolvedValue({ data: { hits: [{ ...hit, p95: 800 }] } });
+        const fresh = await cache.fetchQuery(regressionQuery("o", "t", revisit, target));
+        expect(search).toHaveBeenCalledTimes(scans + 2);
+        expect(fresh.rows[0].current.p95).toBe(800);
+        expect(fresh.rows[0].previous.p95).toBe(800);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["failed", "truncated"])(
+    "aborts the unfinished sibling of a %s period",
+    async (reason) => {
+      const cache = client();
+      if (reason === "failed") search.mockRejectedValueOnce(new Error("period failed"));
+      else search.mockResolvedValueOnce({ data: { hits: [hit], total: 2 } });
+      search.mockImplementationOnce(
+        ({ signal }) =>
+          new Promise((_, reject) => {
+            signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          }),
+      );
+      const request = cache.fetchQuery(regressionQuery("o", "t", ["s"], weekday));
+      if (reason === "failed") await expect(request).rejects.toThrow("period failed");
+      else expect((await request).truncated).toBe(true);
+      expect(search.mock.calls[1][0].signal?.aborted).toBe(true);
+    },
+  );
+
+  it("cancels both running scans when the comparison is abandoned", async () => {
+    const cache = client();
+    const query = regressionQuery("o", "t", ["s"], weekday);
+    search.mockImplementation(
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    );
+    const request = cache.fetchQuery(query);
+    await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+    await cache.cancelQueries({ queryKey: query.queryKey });
+    await expect(request).rejects.toThrow();
+    expect(search.mock.calls.every(([{ signal }]) => signal?.aborted)).toBe(true);
+    expect(cache.getQueryData(query.queryKey)).toBeUndefined();
   });
 
   it("only repeats a partial comparison on an explicit retry", async () => {

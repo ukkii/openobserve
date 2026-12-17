@@ -74,6 +74,16 @@ describe("buildServiceEndpointsSql", () => {
 });
 
 describe("failedSpanCondition", () => {
+  it("can protect both status operands without changing the HTTP condition", () => {
+    expect(
+      failedSpanCondition(
+        new Set(["http_status_code"]),
+        (value) => `('${value}')`,
+        (name) => `(${name})`,
+      ),
+    ).toBe("((span_status) = ('ERROR') OR try_cast(http_status_code AS INT) >= 500)");
+  });
+
   it("is the status alone when the stream has no status-code field", () => {
     expect(failedSpanCondition(new Set(required))).toBe("span_status = 'ERROR'");
   });

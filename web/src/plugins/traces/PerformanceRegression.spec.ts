@@ -23,7 +23,10 @@ import OSelect from "@/lib/forms/Select/OSelect.vue";
 import ORefreshButton from "@/lib/core/RefreshButton/ORefreshButton.vue";
 import OTable from "@/lib/core/Table/OTable.vue";
 import PerformanceRegression from "./PerformanceRegression.vue";
+import { dependencyQuery, endpointTraceQuery } from "@/services/performance_dependencies.queries";
 import {
+  regressionEndpointsKey,
+  regressionQuery,
   regressionSchemaKey,
   type RegressionDays,
   type RegressionWindows,
@@ -33,17 +36,25 @@ const { list, compare } = vi.hoisted(() => ({ list: vi.fn(), compare: vi.fn() })
 const dependencies = vi.hoisted(() => vi.fn());
 vi.mock("@/services/performance_dependencies.queries", () => ({
   DEPENDENCY_LIMIT: 100,
-  dependencyQuery: (
-    org: string,
-    stream: string,
-    row: { service: string; endpoint: string },
-    range: RegressionWindows | null,
-    enabled = true,
-  ) => ({
-    queryKey: ["dependencies", org, stream, row, range],
-    enabled: enabled && !!range,
-    queryFn: ({ signal }: { signal: AbortSignal }) => dependencies(org, stream, row, range, signal),
-  }),
+  endpointTraceQuery: vi.fn(() => ({
+    queryKey: ["endpointTrace"],
+    enabled: false,
+    queryFn: vi.fn(),
+  })),
+  dependencyQuery: vi.fn(
+    (
+      org: string,
+      stream: string,
+      row: { service: string; endpoint: string },
+      range: RegressionWindows | null,
+      enabled = true,
+    ) => ({
+      queryKey: ["dependencies", org, stream, row, range],
+      enabled: enabled && !!range,
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        dependencies(org, stream, row, range, signal),
+    }),
+  ),
 }));
 const stream = reactive({ value: "default" });
 const searchObj = reactive({
@@ -65,16 +76,13 @@ vi.mock("@/services/performance_regression.queries", async (orig) => ({
     enabled: !!org && !!stream && !!range,
     queryFn: () => list(org, stream, range),
   }),
-  regressionQuery: (
-    org: string,
-    stream: string,
-    service: readonly string[],
-    range: RegressionWindows | null,
-  ) => ({
-    queryKey: ["compare", org, stream, service, range],
-    enabled: !!org && !!stream && !!service.length && !!range,
-    queryFn: () => compare(org, stream, service, range),
-  }),
+  regressionQuery: vi.fn(
+    (org: string, stream: string, service: readonly string[], range: RegressionWindows | null) => ({
+      queryKey: ["compare", org, stream, service, range],
+      enabled: !!org && !!stream && !!service.length && !!range,
+      queryFn: () => compare(org, stream, service, range),
+    }),
+  ),
 }));
 const now = Date.UTC(2026, 11, 16, 13, 35);
 const prior = { requests: 26, errorRate: (5 / 26) * 100, p95: 200000, rps: 0.0003 };
@@ -111,7 +119,11 @@ afterEach(() => vi.useRealTimers());
 
 async function open(failed = false) {
   const store = createStore({
-    state: { selectedOrganization: { identifier: "acme" }, timezone: "UTC" },
+    state: {
+      selectedOrganization: { identifier: "acme" },
+      timezone: "UTC",
+      zoConfig: { dashboard_placeholder: "_custom_all_" },
+    },
   });
   const wrapper = mount(
     {
@@ -144,6 +156,28 @@ async function open(failed = false) {
 }
 
 describe("Performance Regression", () => {
+  it("passes the configured dashboard placeholder to the comparison without extra lookups", async () => {
+    const { service, wrapper } = await open();
+    await service("_custom_all_");
+    const range = compare.mock.calls[0][3];
+    expect
+      .soft(regressionQuery)
+      .toHaveBeenLastCalledWith("acme", "default", ["_custom_all_"], range, "_custom_all_");
+    await wrapper.get('[data-test="o2-table-expand-2"]').trigger("click");
+    await flushPromises();
+    expect
+      .soft(dependencyQuery)
+      .toHaveBeenLastCalledWith("acme", "default", result.rows[2], range, true, "_custom_all_");
+    expect(endpointTraceQuery).toHaveBeenLastCalledWith(
+      "acme",
+      "default",
+      result.rows[2],
+      range,
+      "_custom_all_",
+    );
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(compare).toHaveBeenCalledTimes(1);
+  });
   it("only requests one expanded service and endpoint, and cancels it on switch or collapse", async () => {
     dependencies.mockReturnValue(new Promise(() => {}));
     compare.mockResolvedValue({
@@ -441,12 +475,12 @@ describe("Performance Regression", () => {
     await days(1);
     expect(notice().exists()).toBe(false);
     compare.mockResolvedValue(result);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(60000);
     await days("weekday");
     expect(notice().exists()).toBe(false);
   });
 
-  it("reuses service discovery across batches and clear while advancing the comparison cutoff", async () => {
+  it("reuses the displayed snapshot across quick batches and clear until manual refresh", async () => {
     const { wrapper, service, choose, days, store } = await open();
     const key = regressionSchemaKey("acme", "default");
     queryClient.setQueryData(key, {});
@@ -458,13 +492,17 @@ describe("Performance Regression", () => {
     await service("billing");
     expect(compare).toHaveBeenCalledTimes(3);
     expect(compare.mock.calls.map((call) => call[3].endUs)).toEqual(
-      [300, 600, 900].map((offset) => (now + offset) * 1000),
+      Array(3).fill((now + 300) * 1000),
     );
     expect(list).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    const endpointKey = [...regressionEndpointsKey("acme", "default"), "prior"];
+    queryClient.setQueryData(endpointKey, {});
     wrapper.getComponent(ORefreshButton).vm.$emit("click");
     await flushPromises();
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(endpointKey)?.isInvalidated).toBe(true);
+    expect(compare.mock.calls.at(-1)?.[3].endUs).toBe((now + 900) * 1000);
     expect(list).toHaveBeenCalledTimes(2);
     expect(compare).toHaveBeenCalledTimes(4);
     await days(1);
@@ -473,6 +511,46 @@ describe("Performance Regression", () => {
     expect(list).toHaveBeenCalledTimes(4);
     expect(list.mock.calls.at(-1)?.[2]).toEqual(compare.mock.calls.at(-1)?.[3]);
   });
+
+  it("reuses an exact service and period within one minute and advances after expiry", async () => {
+    const { service, days, store } = await open();
+    await service();
+    const stamp = now + 300;
+    vi.setSystemTime(stamp + 10000);
+    await days(1);
+    expect(compare.mock.calls.at(-1)?.[3].endUs).toBe(stamp * 1000);
+    await days("weekday");
+    expect(compare).toHaveBeenCalledTimes(2);
+    await service("billing");
+    await service();
+    expect(compare).toHaveBeenCalledTimes(3);
+    vi.setSystemTime(stamp + 60000);
+    await days(1);
+    expect(compare.mock.calls.at(-1)?.[3].endUs).toBe((stamp + 60000) * 1000);
+    vi.setSystemTime(stamp + 63000);
+    store.state.timezone = "America/New_York";
+    await flushPromises();
+    expect(compare.mock.calls.at(-1)?.[3]).toMatchObject({
+      timezone: "America/New_York",
+      endUs: (stamp + 63000) * 1000,
+    });
+  });
+
+  it.each(["service", "period"])(
+    "does not reuse a recent comparison over local midnight when editing %s",
+    async (edit) => {
+      const midnight = Date.UTC(2026, 11, 17, 5);
+      vi.setSystemTime(midnight - 10000);
+      const { store, service, days } = await open();
+      store.state.timezone = "America/New_York";
+      await service();
+      vi.setSystemTime(midnight + 1000);
+      if (edit === "period") await days(1);
+      else await service("billing");
+      expect(compare.mock.calls.at(-1)?.[3].splitUs).toBe(midnight * 1000);
+      expect(list.mock.calls.at(-1)?.[2]).toEqual(compare.mock.calls.at(-1)?.[3]);
+    },
+  );
 
   it("keeps all service choices usable while refreshing the same period and replaces them on success", async () => {
     const { wrapper, service } = await open();
@@ -683,6 +761,51 @@ describe("Performance Regression", () => {
     expect(list).toHaveBeenLastCalledWith("acme", "production", expect.anything());
     expect(compare).toHaveBeenCalledTimes(1);
     expect(wrapper.findAllComponents(OSelect)[0].props("modelValue")).toEqual([]);
+  });
+
+  it("keeps the original age of a subset and refreshes an expired snapshot on same-day reactivation", async () => {
+    const { wrapper, choose, service } = await open();
+    await choose(["shop", "billing"]);
+    await vi.advanceTimersByTimeAsync(300);
+    const acquiredAt = now + 300;
+    vi.setSystemTime(acquiredAt + 54700);
+    compare.mockResolvedValueOnce({ ...result, acquiredAt });
+    await service("shop");
+    expect(compare.mock.calls.at(-1)?.[3].endUs).toBe(acquiredAt * 1000);
+    expect.soft(wrapper.getComponent(ORefreshButton).props("lastRunAt")).toBe(acquiredAt);
+    await wrapper.setProps({ active: false });
+    vi.setSystemTime(acquiredAt + 59000);
+    await wrapper.setProps({ active: true });
+    await flushPromises();
+    expect(compare).toHaveBeenCalledTimes(2);
+    await wrapper.setProps({ active: false });
+    const returnedAt = acquiredAt + 65000;
+    vi.setSystemTime(returnedAt);
+    await wrapper.setProps({ active: true });
+    await flushPromises();
+    expect(compare).toHaveBeenCalledTimes(3);
+    expect(compare).toHaveBeenLastCalledWith(
+      "acme",
+      "default",
+      ["shop"],
+      expect.objectContaining({ endUs: returnedAt * 1000 }),
+    );
+    expect(list.mock.calls.at(-1)?.[2]).toEqual(compare.mock.calls.at(-1)?.[3]);
+    expect(wrapper.get('[data-test="performance-regression-ranges"]').text()).toContain("13:36");
+  });
+
+  it("refreshes the discovery cutoff alongside a pending selection at the one-minute boundary", async () => {
+    const { wrapper, service, choose } = await open();
+    await service();
+    await choose(["shop", "billing"]);
+    await wrapper.setProps({ active: false });
+    const stamp = now + 60300;
+    vi.setSystemTime(stamp);
+    await wrapper.setProps({ active: true });
+    await flushPromises();
+    expect(compare).toHaveBeenCalledTimes(2);
+    expect(compare.mock.calls.at(-1)?.[3].endUs).toBe(stamp * 1000);
+    expect(list.mock.calls.at(-1)?.[2]).toEqual(compare.mock.calls.at(-1)?.[3]);
   });
 
   it("moves a kept comparison to the new calendar day on reactivation", async () => {

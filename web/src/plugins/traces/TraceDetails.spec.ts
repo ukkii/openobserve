@@ -15,6 +15,9 @@
 
 import { describe, expect, it, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { computed } from "vue";
+import * as affordances from "@/composables/useLockedAffordance";
+import { raw } from "@/types/i18n";
 import TraceDetails from "@/plugins/traces/TraceDetails.vue";
 import { getManager } from "@/lib/vue-shortcut-manager";
 import OPageHeader from "@/lib/core/PageHeader/OPageHeader.vue";
@@ -1021,6 +1024,34 @@ describe("TraceDetails", () => {
 
   describe("Props: Mode control", () => {
     describe("mode prop - standalone", () => {
+      it("hides unavailable annotation and dataset actions while keeping Share and Close in OSS", () => {
+        expect(wrapper.vm.canAnnotate).toBe(false);
+        expect(wrapper.find('[data-test="trace-details-annotate-trace-btn"]').exists()).toBe(false);
+        expect(wrapper.find('[data-test="trace-details-dataset-trace-btn"]').exists()).toBe(false);
+        expect(wrapper.get('[data-test="trace-details-share-link-btn"]').exists()).toBe(true);
+        expect(wrapper.get('[data-test="trace-details-close-btn"]').exists()).toBe(true);
+        wrapper.vm.openTraceDataset();
+        expect(wrapper.vm.datasetOpen).toBe(false);
+      });
+
+      it("preserves annotation and the trace dataset action with queue access", async () => {
+        vi.spyOn(affordances, "useLockedAffordance").mockReturnValue(
+          computed(() => ({ allowed: true, visible: true, message: raw(""), ctaRelevant: true })),
+        );
+        mountOptions.global.stubs.TraceAnnotateMenu = true;
+        mountOptions.global.stubs.AddToDatasetDrawer = true;
+        await remount();
+        expect(
+          wrapper.get('[data-test="trace-details-annotate-trace-btn"]').attributes("ref-id"),
+        ).toBe("test-trace-id");
+        await wrapper.get('[data-test="trace-details-dataset-trace-btn"]').trigger("click");
+        expect(wrapper.vm.datasetOpen).toBe(true);
+        expect(wrapper.vm.datasetTarget).toMatchObject({
+          refType: "trace",
+          refId: "test-trace-id",
+        });
+      });
+
       it("should show back button when showBackButton is true in standalone mode", async () => {
         const backBtn = wrapper.find('[data-test="trace-details-back-btn"]');
         expect(backBtn.exists()).toBe(true);

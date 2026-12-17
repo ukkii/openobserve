@@ -71,7 +71,37 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
       size="inline"
       data-test="regression-dependencies-empty"
       :title="t('traces.performanceRegression.dependencies.empty')"
-    />
+      :description="t('traces.performanceRegression.dependencies.emptyDetail')"
+    >
+      <template #actions>
+        <OButton
+          variant="outline"
+          size="sm"
+          icon-right="arrow-forward"
+          data-test="regression-dependencies-endpoint-trace"
+          :loading="endpointTrace.isFetching.value"
+          @click="viewEndpointTrace"
+        >
+          {{
+            row.current.requests
+              ? t("traces.performanceRegression.dependencies.openEndpointTrace")
+              : t("traces.performanceRegression.dependencies.openPreviousTrace")
+          }}
+        </OButton>
+      </template>
+      <template #extra>
+        <span v-if="endpointTrace.isError.value" role="alert" class="text-status-negative text-xs">
+          {{ t("traces.performanceRegression.dependencies.traceFailed") }}
+        </span>
+        <span
+          v-else-if="endpointTrace.isSuccess.value && !endpointTrace.data.value"
+          role="status"
+          class="text-text-secondary text-xs"
+        >
+          {{ t("traces.performanceRegression.dependencies.traceMissing") }}
+        </span>
+      </template>
+    </OEmptyState>
     <template v-else>
       <OTable
         class="bg-surface-base rounded-surface"
@@ -117,16 +147,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         <template #cell-example="{ row: dependency }">
           <RouterLink
             v-if="dependency.trace"
-            :to="{
-              name: 'traceDetails',
-              query: {
-                org_identifier: org,
-                stream,
-                trace_id: dependency.trace.id,
-                from: dependency.trace.startUs,
-                to: dependency.trace.endUs,
-              },
-            }"
+            :to="traceRoute(dependency.trace)"
             class="text-text-link inline-flex flex-col items-end font-medium hover:underline"
             data-test="regression-dependencies-trace"
           >
@@ -153,10 +174,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
-import { RouterLink } from "vue-router";
+import { computed, onScopeDispose } from "vue";
+import { RouterLink, useRouter } from "vue-router";
 import { useQuery } from "@tanstack/vue-query";
 import OTag from "@/lib/core/Badge/OTag.vue";
+import OButton from "@/lib/core/Button/OButton.vue";
 import OEmptyState from "@/lib/core/EmptyState/OEmptyState.vue";
 import OIcon from "@/lib/core/Icon/OIcon.vue";
 import OTable from "@/lib/core/Table/OTable.vue";
@@ -165,6 +187,7 @@ import OSkeleton from "@/lib/feedback/Skeleton/OSkeleton.vue";
 import { getIntlLocale } from "@/locales";
 import {
   dependencyQuery,
+  endpointTraceQuery,
   DEPENDENCY_LIMIT,
   type DependencyRow,
 } from "@/services/performance_dependencies.queries";
@@ -177,12 +200,58 @@ const props = defineProps<{
   stream: string;
   row: RegressionRow;
   windows: RegressionWindows;
+  dashboardPlaceholder?: string;
 }>();
 const { t } = useI18nTyped();
+const router = useRouter();
 const query = useQuery(
-  computed(() => dependencyQuery(props.org, props.stream, props.row, props.windows)),
+  computed(() =>
+    dependencyQuery(
+      props.org,
+      props.stream,
+      props.row,
+      props.windows,
+      true,
+      props.dashboardPlaceholder,
+    ),
+  ),
 );
 const result = computed(() => (query.isSuccess.value ? query.data.value : undefined));
+const traceOptions = computed(() =>
+  endpointTraceQuery(props.org, props.stream, props.row, props.windows, props.dashboardPlaceholder),
+);
+const endpointTrace = useQuery(traceOptions);
+let disposed = false;
+onScopeDispose(() => {
+  disposed = true;
+});
+
+function traceRoute(trace: NonNullable<DependencyRow["trace"]>) {
+  return {
+    name: "traceDetails",
+    query: {
+      org_identifier: props.org,
+      stream: props.stream,
+      trace_id: trace.id,
+      from: trace.startUs,
+      to: trace.endUs,
+    },
+  };
+}
+async function viewEndpointTrace() {
+  if (endpointTrace.isFetching.value) return;
+  const context = traceOptions.value;
+  const response = await endpointTrace.refetch();
+  if (
+    disposed ||
+    context !== traceOptions.value ||
+    !response.isSuccess ||
+    !response.data ||
+    result.value?.rows.length !== 0
+  )
+    return;
+  await router.push(traceRoute(response.data));
+}
 
 function identity(row: DependencyRow) {
   return JSON.stringify([row.name, row.system]);
